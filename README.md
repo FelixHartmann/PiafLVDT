@@ -1,5 +1,7 @@
 # PiafLVDT — analyse de séries dendrométriques LVDT
 
+![Aperçu de l'outil PiafLVDT : import, nettoyage, indicateurs, lissage](page_presentation/image1.png)
+
 Outil d'analyse des mesures de dendromètres LVDT posés sur troncs d'arbres :
 nettoyage du signal, indicateurs journaliers et écophysiologiques, lissage,
 puis détection des dates de début et de fin de saison de croissance.
