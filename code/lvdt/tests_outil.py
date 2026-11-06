@@ -98,20 +98,43 @@ def silence():
         yield
 
 
-def charger(colonne=SERIE):
+def charger(colonne=SERIE, fichier=None):
     """
-    Charge le fichier de test et prépare une session sur une colonne.
+    Prépare une session portant une seule série du fichier de test.
+
+    C'est le cas le plus courant, et celui dont le comportement doit rester
+    identique à ce qu'il était avant le multi-séries.
+    """
+
+    return charger_plusieurs([colonne], fichier=fichier)
+
+
+def charger_plusieurs(colonnes, fichier=None):
+    """
+    Prépare une session portant plusieurs séries, toutes retenues.
+    """
+
+    chemin = str(fichier or FICHIER)
+
+    session = ui.demarrer()
+
+    with silence():
+        session.ajouter_series(chemin, list(colonnes))
+
+    return session
+
+
+def dataset_complet(fichier=None):
+    """
+    Le fichier de test entier, hors session.
+
+    Les tests de `preprocessing` ont besoin des douze colonnes à la fois. Ils
+    les prennent ici plutôt que dans une session, qui ne porte désormais
+    qu'une colonne par série.
     """
 
     with silence():
-        dataset = DendroDataset.load(FICHIER)
-
-    session = ui.demarrer()
-    session.dataset = dataset
-    session.chemin = str(FICHIER)
-    session.colonne = colonne
-
-    return session
+        return DendroDataset.load(fichier or FICHIER)
 
 
 def descendre(racine, classe):
@@ -139,6 +162,62 @@ def bouton(panneau, fragment):
             if fragment in b.description][0]
 
 
+def series_du_panneau(panneau):
+    """
+    La liste « Séries du ou des fichiers » du panneau 1.
+    """
+
+    return [m for m in descendre(panneau, widgets.SelectMultiple)
+            if m.description.startswith("Séries du")][0]
+
+
+def listes_de_variables(panneau):
+    """
+    Les listes de variables d'un panneau, c'est-à-dire tout sauf les menus
+    qui portent sur les séries.
+    """
+
+    return [m for m in descendre(panneau, widgets.SelectMultiple)
+            if not m.description.startswith("Séries")]
+
+
+def menu_affichage(panneau):
+    """
+    Le menu « Séries à afficher » d'un panneau de résultats.
+    """
+
+    return [m for m in descendre(panneau, widgets.SelectMultiple)
+            if m.description.startswith("Séries à afficher")][0]
+
+
+def charger_par_le_panneau(session, panneau, chemin, colonnes=None):
+    """
+    Déroule le panneau 1 comme le ferait l'utilisateur : inspecter, choisir,
+    charger.
+
+    `colonnes` à None prend toutes les séries proposées par le fichier.
+    """
+
+    champ = [c for c in descendre(panneau, widgets.Text)
+             if "chemin" in c.description.lower()][0]
+
+    champ.value = str(chemin)
+
+    cliquer(bouton(panneau, "Inspecter"))
+
+    disponibles = series_du_panneau(panneau)
+
+    voulues = [
+        rang for rang, (_, valeur) in enumerate(disponibles.options)
+        if valeur[0] == str(chemin)
+        and (colonnes is None or valeur[1] in colonnes)
+    ]
+
+    disponibles.index = tuple(voulues)
+
+    cliquer(bouton(panneau, "Charger"))
+
+
 def cliquer(bouton_widget):
     with silence():
         bouton_widget.click()
@@ -154,10 +233,14 @@ class CompteurDeFigures:
 
     def __enter__(self):
         self.titres = []
+        # Nombre de courbes de chaque figure : c'est lui qui dit combien de
+        # séries ont réellement été superposées.
+        self.courbes = []
         self._initial = ui.plot_overlay
 
         def relais(courbes, **kwargs):
             self.titres.append(kwargs.get("title"))
+            self.courbes.append(len(courbes))
             return self._initial(courbes, **kwargs)
 
         ui.plot_overlay = relais
@@ -242,97 +325,111 @@ def test_pas_de_temps_panneau():
 
     chemin.value = str(DEMI_HEURE)
 
+    cliquer(bouton(panneau, "Inspecter"))
+
+    disponibles = series_du_panneau(panneau)
+
+    verifier(
+        "l'inspection liste les séries sans rien charger",
+        len(disponibles.options) > 0 and not session.series,
+        f"{len(disponibles.options)} série(s) proposée(s), "
+        f"{len(session.series)} chargée(s)",
+    )
+
+    disponibles.index = (0,)
+
     cliquer(bouton(panneau, "Charger"))
+
+    derniere = list(session.series.values())[-1] if session.series else None
 
     verifier(
         "le pas de 30 min est reconnu par le panneau",
-        session.dataset is not None
-        and session.dataset.points_per_day == 48,
-        f"{session.dataset.points_per_day} points/jour"
-        if session.dataset is not None else "aucun fichier chargé",
+        derniere is not None and derniere.dataset.points_per_day == 48,
+        f"{derniere.dataset.points_per_day} points/jour"
+        if derniere is not None else "aucune série chargée",
     )
 
     # Une valeur positive doit encore pouvoir forcer le pas de temps, pour un
     # fichier dont l'index serait trop irrégulier.
     points.value = 96
 
+    disponibles.index = (1,)
+
     cliquer(bouton(panneau, "Charger"))
+
+    derniere = list(session.series.values())[-1]
 
     verifier(
         "une valeur positive force toujours le pas",
-        session.dataset.points_per_day == 96,
-        f"{session.dataset.points_per_day} points/jour",
+        derniere.dataset.points_per_day == 96,
+        f"{derniere.dataset.points_per_day} points/jour",
     )
 
 
 def test_actualisation_capteurs():
     """
-    Charger un nouveau fichier doit actualiser la liste des capteurs du
-    panneau 2 automatiquement, sans clic sur « Actualiser la liste ».
+    Charger des séries doit actualiser la liste du panneau 2 automatiquement,
+    sans clic sur « Actualiser la liste ».
 
-    La fenêtre de dates est remise à l'étendue réelle des mesures : la
-    précédente ne correspond plus au fichier chargé.
+    Les séries d'un second fichier **s'ajoutent** à celles du premier : c'est
+    tout l'objet du multi-séries. La fenêtre de dates couvre alors les deux.
     """
 
-    print("\nActualisation automatique de la liste des capteurs")
+    print("\nActualisation automatique de la liste des séries")
 
-    from datetime import date
     import tempfile
 
     session = ui.demarrer()
 
     # Ordre du notebook : les panneaux sont bâtis (Run All Cells) avant que
     # le fichier ne soit chargé.
-    panneau_capteur = ui.panneau_capteur(session)
+    panneau_capteur = ui.panneau_series(session)
 
-    capteur = descendre(panneau_capteur, widgets.Dropdown)[0]
+    capteur = descendre(panneau_capteur, widgets.SelectMultiple)[0]
     debut = [c for c in descendre(panneau_capteur, widgets.DatePicker)
              if "Début" in c.description][0]
     fin = [c for c in descendre(panneau_capteur, widgets.DatePicker)
            if "Fin" in c.description][0]
 
-    verifier("avant chargement, la liste des capteurs est vide",
+    verifier("avant chargement, la liste des séries est vide",
              list(capteur.options) == [])
 
     panneau_fichier = ui.panneau_fichier(session)
-    chemin = [c for c in descendre(panneau_fichier, widgets.Text)
-              if "chemin" in c.description.lower()][0]
 
-    chemin.value = str(FICHIER)
-
-    cliquer(bouton(panneau_fichier, "Charger"))
+    charger_par_le_panneau(session, panneau_fichier, FICHIER,
+                           colonnes=["NLAGF1", "NLAGF2"])
 
     verifier(
-        "la liste suit le fichier chargé",
-        list(capteur.options) == list(session.dataset.data.columns),
+        "la liste suit les séries chargées",
+        list(capteur.options) == list(session.series),
         str(capteur.options),
     )
 
     # Remplir la liste ne suffit pas : ipywidgets 8.1 ne force plus de
     # sélection quand les options changent, et un menu construit vide reste
     # donc sans valeur. Le premier bouton cliqué répondait « Aucun capteur
-    # sélectionné » alors que le navigateur montrait le premier capteur.
+    # sélectionné » alors que le navigateur montrait la première série.
     verifier(
-        "un capteur est sélectionné d'office",
-        capteur.value == list(session.dataset.data.columns)[0],
-        repr(capteur.value),
+        "toutes les séries sont retenues d'office",
+        list(capteur.value) == list(session.series),
+        str(capteur.value),
     )
 
+    premier, dernier = session.etendue()
+
     verifier(
-        "la fenêtre prend l'étendue du fichier",
-        debut.value == session.dataset.data.index.min().date()
-        and fin.value == session.dataset.data.index.max().date(),
+        "la fenêtre prend l'étendue des mesures",
+        debut.value == premier.date() and fin.value == dernier.date(),
         f"du {debut.value} au {fin.value}",
     )
 
-    # Un second fichier doit remplacer la liste, sans aucun bouton.
-    chemin2 = None
-
+    # Un second fichier doit enrichir la liste, sans aucun bouton et sans
+    # faire disparaître les séries déjà chargées.
     with tempfile.TemporaryDirectory() as dossier:
 
         chemin2 = Path(dossier) / "deuxieme.csv"
 
-        index = pd.date_range("2026-03-01", periods=48, freq="30min")
+        index = pd.date_range("2027-03-01", periods=48, freq="30min")
 
         # Valeurs non incrémentales : une suite 0, 1, 2… serait supprimée
         # par `prepare_dataframe` comme colonne d'index.
@@ -342,25 +439,27 @@ def test_actualisation_capteurs():
             index=index,
         ).to_csv(chemin2, index_label="Date")
 
-        chemin.value = str(chemin2)
-
-        cliquer(bouton(panneau_fichier, "Charger"))
+        charger_par_le_panneau(session, panneau_fichier, chemin2)
 
     verifier(
-        "le second fichier remplace la liste",
-        list(capteur.options) == ["CAP_A", "CAP_B"],
+        "les séries du second fichier s'ajoutent aux premières",
+        list(capteur.options) == [
+            "dendro_pechers / NLAGF1", "dendro_pechers / NLAGF2",
+            "deuxieme / CAP_A", "deuxieme / CAP_B",
+        ],
         str(capteur.options),
     )
 
     verifier(
-        "et sélectionne son premier capteur",
-        capteur.value == "CAP_A",
-        repr(capteur.value),
+        "et la clé de chaque série dit de quel fichier elle vient",
+        all(" / " in c for c in capteur.options),
+        str(capteur.options),
     )
 
     verifier(
-        "la fenêtre est remise à l'étendue du second fichier",
-        debut.value == date(2026, 3, 1) and fin.value == date(2026, 3, 1),
+        "la fenêtre couvre les deux fichiers",
+        debut.value == session.etendue()[0].date()
+        and fin.value.year == 2027,
         f"du {debut.value} au {fin.value}",
     )
 
@@ -517,7 +616,7 @@ def test_etalement_desactive():
 
     from preprocessing import remove_permanent_needle_shifts
 
-    session = charger()
+    complet = dataset_complet()
 
     seuil = 33
 
@@ -526,11 +625,11 @@ def test_etalement_desactive():
 
         touches = set()
 
-        for colonne in session.dataset.data.columns:
+        for colonne in complet.data.columns:
 
             with silence():
                 _, rapport = remove_permanent_needle_shifts(
-                    session.dataset.data, [colonne],
+                    complet.data, [colonne],
                     min_one_step_shift=seuil,
                     min_two_steps_shift=deux_pas,
                     report=True,
@@ -560,10 +659,10 @@ def test_etalement_desactive():
     # Le défaut de la fonction, et donc de toute la chaîne, est le mode strict.
     with silence():
         _, par_defaut = remove_permanent_needle_shifts(
-            session.dataset.data, [SERIE], min_one_step_shift=seuil, report=True
+            complet.data, [SERIE], min_one_step_shift=seuil, report=True
         )
         _, explicite = remove_permanent_needle_shifts(
-            session.dataset.data, [SERIE], min_one_step_shift=seuil,
+            complet.data, [SERIE], min_one_step_shift=seuil,
             min_two_steps_shift=None, report=True
         )
 
@@ -577,11 +676,11 @@ def test_etalement_desactive():
     # toutes les séries, celle du reste des tests n'ayant aucun saut à 33.
     amplitudes = []
 
-    for colonne in session.dataset.data.columns:
+    for colonne in complet.data.columns:
 
         with silence():
             _, rapport = remove_permanent_needle_shifts(
-                session.dataset.data, [colonne],
+                complet.data, [colonne],
                 min_one_step_shift=seuil, report=True,
             )
 
@@ -598,11 +697,11 @@ def test_etalement_desactive():
     # Et la branche réactivée en rapportait bien, elle, sous le seuil.
     sous_seuil = []
 
-    for colonne in session.dataset.data.columns:
+    for colonne in complet.data.columns:
 
         with silence():
             _, rapport = remove_permanent_needle_shifts(
-                session.dataset.data, [colonne],
+                complet.data, [colonne],
                 min_one_step_shift=seuil, min_two_steps_shift=seuil / 2,
                 report=True,
             )
@@ -631,7 +730,7 @@ def test_choix_des_variables():
     session = charger()
     panneau = ui.panneau_indicateurs(session)
 
-    listes = descendre(panneau, widgets.SelectMultiple)
+    listes = listes_de_variables(panneau)
 
     verifier("une seule liste de variables", len(listes) == 1,
              f"{len(listes)} liste(s)")
@@ -658,9 +757,9 @@ def test_choix_des_variables():
 
         verifier(
             f"sélection {choix} respectée",
-            list(session.indicateurs.columns) == attendu
+            list(session.serie().indicateurs.columns) == attendu
             and len(figures.titres) == len(attendu),
-            f"tableau {list(session.indicateurs.columns)}, "
+            f"tableau {list(session.serie().indicateurs.columns)}, "
             f"{len(figures.titres)} figure(s)",
         )
 
@@ -685,7 +784,7 @@ def test_variables_de_cycle_et_decalage():
         f"{len(descendre(panneau, widgets.Dropdown))} menu(s) déroulant(s)",
     )
 
-    liste = descendre(panneau, widgets.SelectMultiple)[0]
+    liste = listes_de_variables(panneau)[0]
     liste.value = ("median", "Dephasage")
 
     decalage = [c for c in descendre(panneau, widgets.IntSlider)
@@ -696,8 +795,8 @@ def test_variables_de_cycle_et_decalage():
 
     verifier(
         "avec décalage, le déphasage est écarté et la médiane reste",
-        list(session.indicateurs.columns) == ["median"],
-        str(list(session.indicateurs.columns)),
+        list(session.serie().indicateurs.columns) == ["median"],
+        str(list(session.serie().indicateurs.columns)),
     )
 
     # Sans décalage, les deux doivent cohabiter sans trou.
@@ -705,7 +804,7 @@ def test_variables_de_cycle_et_decalage():
 
     cliquer(bouton(panneau, "Calculer"))
 
-    table = session.indicateurs
+    table = session.serie().indicateurs
 
     verifier(
         "sans décalage, les deux cohabitent",
@@ -723,11 +822,11 @@ def test_variables_de_cycle_et_decalage():
     liste.value = ("median",)
 
     cliquer(bouton(panneau, "Calculer"))
-    sans_decalage = session.indicateurs["median"].copy()
+    sans_decalage = session.serie().indicateurs["median"].copy()
 
     decalage.value = 6
     cliquer(bouton(panneau, "Calculer"))
-    avec_decalage = session.indicateurs["median"]
+    avec_decalage = session.serie().indicateurs["median"]
 
     verifier(
         "le décalage change bien les statistiques",
@@ -1170,7 +1269,7 @@ def test_invalidation_apres_nettoyage():
 
     verifier(
         "les indicateurs journaliers sont remis à zéro",
-        session.indicateurs is None,
+        session.serie().indicateurs is None,
     )
 
 
@@ -1185,13 +1284,13 @@ def test_indicateurs_ecophysiologiques():
     session = charger()
     panneau = ui.panneau_ecophysio(session)
 
-    liste = descendre(panneau, widgets.SelectMultiple)[0]
+    liste = listes_de_variables(panneau)[0]
     liste.value = ("GRO", "TWD", "GRO_rate", "TREX", "omega")
 
     with CompteurDeFigures() as figures:
         cliquer(bouton(panneau, "Calculer"))
 
-    table = session.ecophysio
+    table = session.serie().ecophysio
 
     verifier(
         "les cinq indicateurs sont calculés",
@@ -1327,18 +1426,330 @@ def test_fenetre_trop_longue():
         {"capteur": np.linspace(0, 100, len(index))}, index=index
     )
 
-    session = ui.demarrer()
-    session.dataset = DendroDataset.from_dataframe(courte)
-    session.colonne = "capteur"
+    serie = ui.Serie(
+        cle="essai / capteur",
+        chemin="essai.csv",
+        colonne="capteur",
+        dataset=DendroDataset.from_dataframe(courte),
+        unite="um",
+        grandeur="diameter",
+    )
 
     table, refus = ui._calculer_ecophysio(
-        session, ["GRO", "GRO_rate"], jours_fenetre=45
+        serie, ["GRO", "GRO_rate"], jours_fenetre=45
     )
 
     verifier(
         "la vitesse est écartée et GRO reste calculé",
         list(table.columns) == ["GRO"] and len(refus) == 1,
         refus[0] if refus else "aucun refus",
+    )
+
+
+def test_catalogue_sans_chargement():
+    """
+    L'inspection doit lister les mêmes séries qu'un chargement complet, sans
+    charger le fichier.
+
+    C'est ce qui permet de proposer les capteurs de dix fichiers sans les
+    ouvrir : si la liste diffère de la vérité, l'utilisateur choisit des
+    séries qui n'existent pas.
+    """
+
+    print("\nCatalogue des fichiers, sans chargement")
+
+    import catalogue
+
+    fichiers = [
+        FICHIER,
+        RACINE / "data" / "R0F0_B2_L2A2__92236418_2025_07_24_1.csv",
+        RACINE / "data" / "450_O70_CH_2024_et_2025.xlsx",
+    ]
+
+    for fichier in fichiers:
+
+        if not fichier.is_file():
+            continue
+
+        apercu = catalogue.apercu_fichier(fichier)
+
+        with silence():
+            complet = DendroDataset.load(fichier)
+
+        verifier(
+            f"{fichier.name} : l'aperçu liste les vraies séries",
+            apercu["colonnes"] == list(complet.data.columns),
+            f"{len(apercu['colonnes'])} série(s) annoncée(s), "
+            f"{len(complet.data.columns)} réelle(s)",
+        )
+
+        # La colonne de dates doit être nommée : c'est elle qui sera relue
+        # avec les séries demandées.
+        verifier(
+            f"{fichier.name} : la colonne de dates est reconnue",
+            apercu["date"] is not None
+            and apercu["date"] not in apercu["colonnes"],
+            repr(apercu["date"]),
+        )
+
+        # Et le chargement sélectif doit redonner exactement cette colonne.
+        voulue = apercu["colonnes"][-1]
+
+        partiel = catalogue.lire_colonnes(fichier, [voulue], apercu["date"])
+
+        verifier(
+            f"{fichier.name} : le chargement sélectif ne ramène que la série "
+            "demandée",
+            list(partiel.columns) == [voulue]
+            and len(partiel) == len(complet.data),
+            f"{list(partiel.columns)}, {len(partiel)} lignes",
+        )
+
+
+def test_series_independantes():
+    """
+    Chaque série doit porter son propre jeu de données, à une seule colonne.
+
+    C'est ce qui rend le nettoyage indépendant d'une série à l'autre : les
+    seuils de détection des sauts sont propres à chaque capteur, et nettoyer
+    l'une ne doit toucher aucune autre.
+    """
+
+    print("\nSéries indépendantes les unes des autres")
+
+    session = charger_plusieurs(["NLAGF1", "NLT1", "RMT1"])
+
+    verifier(
+        "chaque série ne porte que sa colonne",
+        all(list(s.dataset.data.columns) == [s.colonne]
+            for s in session.series.values()),
+        ", ".join(f"{s.cle} -> {list(s.dataset.data.columns)}"
+                  for s in session.series.values()),
+    )
+
+    verifier(
+        "toutes les séries chargées sont retenues et affichées d'office",
+        list(session.selection) == list(session.series)
+        and list(session.affichage) == list(session.series),
+        f"{len(session.selection)} retenue(s), "
+        f"{len(session.affichage)} affichée(s)",
+    )
+
+    # Nettoyer la série courante ne doit rien changer aux deux autres.
+    session.courante = "dendro_pechers / NLT1"
+
+    temoins = {
+        cle: serie.dataset.data[serie.colonne].copy()
+        for cle, serie in session.series.items()
+    }
+
+    panneau = ui.panneau_nettoyage(session)
+
+    for curseur in descendre(panneau, widgets.FloatSlider):
+        curseur.value = 24
+
+    cliquer(bouton(panneau, "Nettoyer"))
+
+    nettoyee = session.series["dendro_pechers / NLT1"]
+
+    verifier(
+        "la série nettoyée a bien changé",
+        not nettoyee.dataset.data[nettoyee.colonne].equals(
+            temoins["dendro_pechers / NLT1"]
+        ),
+    )
+
+    intactes = [
+        cle for cle, serie in session.series.items()
+        if cle != "dendro_pechers / NLT1"
+        and serie.dataset.data[serie.colonne].equals(temoins[cle])
+    ]
+
+    verifier(
+        "les autres séries sont intactes",
+        len(intactes) == 2,
+        f"{len(intactes)} série(s) inchangée(s) sur 2",
+    )
+
+    verifier(
+        "seule la série nettoyée est marquée comme telle",
+        [s.cle for s in session.series.values() if s.nettoyee()]
+        == ["dendro_pechers / NLT1"],
+        str([s.cle for s in session.series.values() if s.nettoyee()]),
+    )
+
+
+def test_pas_de_temps_par_serie():
+    """
+    Deux séries venues de fichiers différents doivent garder chacune le pas
+    de temps de son fichier.
+
+    Un pas de temps partagé mettrait les vitesses de croissance de l'une à
+    l'échelle de l'autre, d'un facteur deux ici, et sans rien signaler.
+    """
+
+    print("\nPas de temps propre à chaque fichier")
+
+    AUTRE = RACINE / "data" / "450_O70_CH_2024_et_2025.xlsx"
+
+    if not AUTRE.is_file():
+        verifier("second fichier disponible", False, f"{AUTRE} absent")
+        return
+
+    session = charger_plusieurs(["NLAGF1"])
+
+    with silence():
+        session.ajouter_series(str(AUTRE), ["LVDT (mm)"], unite="mm")
+
+    pas = {s.cle: s.dataset.points_per_day for s in session.series.values()}
+
+    verifier(
+        "chaque série garde le pas de son fichier",
+        pas.get("dendro_pechers / NLAGF1") == 96
+        and pas.get("450_O70_CH_2024_et_2025 / LVDT (mm)") == 48,
+        str(pas),
+    )
+
+    verifier(
+        "chaque série garde l'unité déclarée à son chargement",
+        session.series["dendro_pechers / NLAGF1"].unite == "um"
+        and session.series["450_O70_CH_2024_et_2025 / LVDT (mm)"].unite == "mm",
+    )
+
+    # Et les deux séries doivent cohabiter dans une même fenêtre de dates.
+    premier, dernier = session.etendue()
+
+    verifier(
+        "l'étendue couvre les deux campagnes",
+        premier.year <= 2024 and dernier.year >= 2025,
+        f"du {premier:%Y-%m-%d} au {dernier:%Y-%m-%d}",
+    )
+
+
+def test_calcul_et_affichage_separes():
+    """
+    Le calcul porte sur la sélection, le tracé sur l'affichage.
+
+    C'est la distinction qui permet de calculer douze séries une fois et de
+    n'en regarder que trois, sans tout recalculer à chaque changement d'avis.
+    """
+
+    print("\nSéries calculées et séries affichées")
+
+    session = charger_plusieurs(["NLAGF1", "NLT1", "RMT1"])
+
+    panneau = ui.panneau_indicateurs(session)
+
+    liste = listes_de_variables(panneau)[0]
+    liste.value = ("median", "amplitude")
+
+    affichage = menu_affichage(panneau)
+
+    verifier(
+        "le menu d'affichage propose les séries retenues",
+        list(affichage.options) == list(session.selection)
+        and list(affichage.value) == list(session.selection),
+        str(affichage.options),
+    )
+
+    # Trois séries affichées : une figure par variable, trois courbes chacune.
+    with CompteurDeFigures() as figures:
+        cliquer(bouton(panneau, "Calculer"))
+
+    verifier(
+        "trois séries superposées sur une figure par variable",
+        figures.titres and len(figures.titres) == 2
+        and figures.courbes == [3, 3],
+        f"{len(figures.titres)} figure(s), courbes {figures.courbes}",
+    )
+
+    verifier(
+        "chaque série porte son propre tableau",
+        all(s.indicateurs is not None and len(s.indicateurs.columns) == 2
+            for s in session.series.values()),
+    )
+
+    # On réduit l'affichage sans toucher à la sélection : moins de courbes,
+    # mais les résultats restent calculés pour les trois séries.
+    affichage.value = ("dendro_pechers / NLT1",)
+
+    with CompteurDeFigures() as figures:
+        cliquer(bouton(panneau, "Calculer"))
+
+    verifier(
+        "réduire l'affichage réduit les courbes tracées",
+        figures.courbes == [1, 1],
+        f"courbes {figures.courbes}",
+    )
+
+    verifier(
+        "mais les trois séries restent calculées",
+        all(s.indicateurs is not None for s in session.series.values()),
+        f"{sum(s.indicateurs is not None for s in session.series.values())} "
+        "série(s) calculée(s) sur 3",
+    )
+
+    # Écarter une série de la sélection, en revanche, doit l'écarter du
+    # calcul : elle n'a plus à être recalculée ni exportée.
+    session.selection = ["dendro_pechers / NLAGF1"]
+
+    for serie in session.series.values():
+        serie.indicateurs = None
+
+    cliquer(bouton(panneau, "Calculer"))
+
+    calculees = [s.cle for s in session.series.values()
+                 if s.indicateurs is not None]
+
+    verifier(
+        "une série écartée de la sélection n'est plus calculée",
+        calculees == ["dendro_pechers / NLAGF1"],
+        str(calculees),
+    )
+
+
+def test_retrait_de_series():
+    """
+    Retirer une série doit la faire disparaître de partout : mémoire,
+    sélection, affichage et série courante.
+
+    Une clé restée dans `selection` alors que la série n'existe plus ferait
+    échouer le panneau suivant sur une erreur de dictionnaire.
+    """
+
+    print("\nRetrait de séries")
+
+    session = charger_plusieurs(["NLAGF1", "NLT1"])
+
+    session.courante = "dendro_pechers / NLT1"
+
+    session.retirer_series(["dendro_pechers / NLT1"])
+
+    verifier(
+        "la série est retirée de la mémoire",
+        list(session.series) == ["dendro_pechers / NLAGF1"],
+        str(list(session.series)),
+    )
+
+    verifier(
+        "et de la sélection comme de l'affichage",
+        "dendro_pechers / NLT1" not in session.selection
+        and "dendro_pechers / NLT1" not in session.affichage,
+        f"sélection {session.selection}, affichage {session.affichage}",
+    )
+
+    verifier(
+        "la série courante retombe sur une série existante",
+        session.courante == "dendro_pechers / NLAGF1",
+        repr(session.courante),
+    )
+
+    session.retirer_series(["dendro_pechers / NLAGF1"])
+
+    verifier(
+        "tout retirer laisse une session vide, sans série courante",
+        not session.series and session.courante is None
+        and not session.selection,
     )
 
 
@@ -1367,14 +1778,14 @@ def test_parcours_complet():
     cliquer(bouton(ui.panneau_ecophysio(session), "Calculer"))
     cliquer(bouton(ui.panneau_lissage(session), "Ajuster"))
 
-    verifier("le modèle GAM est ajusté", session.ajustement is not None)
+    verifier("le modèle GAM est ajusté", session.serie().ajustement is not None)
 
     cliquer(bouton(ui.panneau_croissance(session), "Calculer"))
 
     verifier(
         "les dates de croissance sont trouvées",
-        session.dates_croissance is not None,
-        str(session.dates_croissance),
+        session.serie().dates_croissance is not None,
+        str(session.serie().dates_croissance),
     )
 
     with tempfile.TemporaryDirectory() as dossier:
@@ -1396,6 +1807,107 @@ def test_parcours_complet():
             "les indicateurs écophysiologiques sont exportés",
             any("ecophysiologie" in nom for nom in ecrits),
             f"{len(ecrits)} fichier(s)",
+        )
+
+
+def test_parcours_multiseries():
+    """
+    Les huit panneaux doivent s'enchaîner sur plusieurs séries à la fois,
+    jusqu'à l'export, qui produit un jeu de fichiers par série.
+
+    C'est le garde-fou du multi-séries : tout le reste peut passer alors que
+    la chaîne complète casse sur la deuxième série.
+    """
+
+    print("\nParcours complet sur trois séries")
+
+    import tempfile
+
+    session = charger_plusieurs(["NLAGF1", "NLT1", "RMT1"])
+    session.date_debut = pd.Timestamp("2025-06-01")
+    session.date_fin = pd.Timestamp("2025-11-30")
+
+    # Nettoyage, série par série : c'est le seul panneau qui ne boucle pas.
+    panneau = ui.panneau_nettoyage(session)
+
+    for curseur in descendre(panneau, widgets.FloatSlider):
+        curseur.value = 40
+
+    for cle in list(session.series):
+        session.courante = cle
+        cliquer(bouton(panneau, "Nettoyer"))
+
+    verifier(
+        "les trois séries ont été nettoyées",
+        all(s.nettoyee() for s in session.series.values()),
+        f"{sum(s.nettoyee() for s in session.series.values())} sur 3",
+    )
+
+    cliquer(bouton(ui.panneau_indicateurs(session), "Calculer"))
+    cliquer(bouton(ui.panneau_ecophysio(session), "Calculer"))
+
+    panneau_lissage = ui.panneau_lissage(session)
+
+    cliquer(bouton(panneau_lissage, "Ajuster"))
+
+    verifier(
+        "chaque série a son propre ajustement GAM",
+        all(s.ajustement is not None for s in session.series.values())
+        and len({id(s.ajustement) for s in session.series.values()}) == 3,
+        f"{sum(s.ajustement is not None for s in session.series.values())} "
+        "ajustement(s) sur 3",
+    )
+
+    # « Retracer » ne doit rien recalculer : les ajustements doivent être les
+    # mêmes objets après coup.
+    avant = {cle: id(s.ajustement) for cle, s in session.series.items()}
+
+    menu = menu_affichage(panneau_lissage)
+    menu.value = ("dendro_pechers / NLT1",)
+
+    with CompteurDeFigures() as figures:
+        cliquer(bouton(panneau_lissage, "Retracer"))
+
+    verifier(
+        "« Retracer » ne trace que la série demandée, sans recalculer",
+        len(figures.titres) == 1
+        and {cle: id(s.ajustement) for cle, s in session.series.items()} == avant,
+        f"{len(figures.titres)} figure(s)",
+    )
+
+    cliquer(bouton(ui.panneau_croissance(session), "Calculer"))
+
+    verifier(
+        "les dates sont trouvées pour les trois séries",
+        all(s.dates_croissance is not None for s in session.series.values()),
+        ", ".join(
+            f"{s.cle} : {list(s.dates_croissance.values())[0]}"
+            for s in session.series.values()
+            if s.dates_croissance
+        ),
+    )
+
+    with tempfile.TemporaryDirectory() as dossier:
+
+        panneau = ui.panneau_export(session)
+
+        for champ in descendre(panneau, widgets.Text):
+            if "Dossier" in champ.description:
+                champ.value = dossier
+
+        for case in descendre(panneau, widgets.Checkbox):
+            case.value = True
+
+        cliquer(bouton(panneau, "Exporter"))
+
+        ecrits = sorted(p.name for p in Path(dossier).iterdir())
+
+        verifier(
+            "l'export produit un jeu de fichiers par série",
+            len(ecrits) == 12
+            and all(any(colonne in nom for nom in ecrits)
+                    for colonne in ("NLAGF1", "NLT1", "RMT1")),
+            f"{len(ecrits)} fichier(s) : {', '.join(ecrits[:3])}…",
         )
 
 
@@ -1432,7 +1944,13 @@ def principal():
         test_role_de_la_fenetre,
         test_definitions_des_indicateurs,
         test_fenetre_trop_longue,
+        test_catalogue_sans_chargement,
+        test_series_independantes,
+        test_pas_de_temps_par_serie,
+        test_calcul_et_affichage_separes,
+        test_retrait_de_series,
         test_parcours_complet,
+        test_parcours_multiseries,
     ):
         test()
 

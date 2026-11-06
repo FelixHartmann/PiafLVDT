@@ -68,6 +68,7 @@ façade et recevant des DataFrames / Series :
 | Module | Rôle |
 |---|---|
 | `io_utils.py` | lecture tolérante (encodages, séparateurs), détection de la colonne de dates, mise en index |
+| `catalogue.py` | inspection d'un fichier sans le charger (`apercu_fichier`) et chargement de colonnes choisies (`lire_colonnes`) |
 | `preprocessing.py` | sauts d'aiguille transitoires et permanents (détection, seuils, correction), `fix_time_index` |
 | `conversion.py` | rayon/circonférence → diamètre, unités → µm |
 | `analysis.py` | valeurs journalières, semi-journalières, midi-à-midi, métriques du cycle journalier, SRI |
@@ -91,17 +92,94 @@ fabrique un objet `dendro` pour une colonne et le mémorise dans
 **4. `dendro_ui.py` + `Analyse_dendrometrique.ipynb` — la couche équipe.** Le
 notebook ne contient aucun code visible : huit cellules appelant
 `ui.panneau_*(session)`. Un unique objet `Session` porte l'état partagé entre
-les panneaux (chemin, dataset, colonne, fenêtre de dates, indicateurs, cycle,
-écophysiologie, série normalisée, ajustement GAM, dates de croissance). Chaque
-panneau suit le même motif — réglages, bouton, zone de sortie — et appelle
+les panneaux (catalogue des fichiers, séries chargées, sélection, affichage,
+série courante, fenêtre de dates) ; **les résultats, eux, sont portés par
+chaque objet `Serie`** (indicateurs, écophysiologie, série normalisée,
+ajustement GAM, dates de croissance). Chaque panneau suit le même motif —
+réglages, bouton, zone de sortie — et appelle
 `_verifier(session, sortie, etape)` pour refuser poliment de tourner si une
-étape amont manque. Les huit étapes : fichier → capteur et période →
-nettoyage → indicateurs journaliers → **indicateurs écophysiologiques** →
-lissage GAM → taux de croissance et dates → export.
+étape amont manque. Les huit étapes : fichiers et séries → séries à analyser
+et période → nettoyage → indicateurs journaliers → **indicateurs
+écophysiologiques** → lissage GAM → taux de croissance et dates → export.
 
 Renuméroter un panneau demande de toucher trois endroits : le titre passé à
 `_panneau`, les renvois « panneau N » dans les messages, et les cellules
 markdown du notebook.
+
+**Multi-séries, novembre 2026.** L'outil traitait une seule série à la fois.
+Il porte désormais plusieurs séries, prises dans un même fichier ou dans
+plusieurs, et il faut distinguer **trois listes** :
+
+| Dans `Session` | Ce que c'est | Réglé par |
+|---|---|---|
+| `fichiers` | catalogue `chemin → apercu_fichier(chemin)`, en-têtes seulement | panneau 1, « Inspecter » |
+| `series` | `clé → Serie`, ce qui est **chargé en mémoire** | panneau 1, « Charger » |
+| `selection` | les clés que les panneaux 4 à 8 **calculent** | panneau 2 |
+| `affichage` | les clés **tracées**, sous-ensemble de la sélection | menu de chaque panneau de résultats |
+| `courante` | la clé de la série que le panneau 3 nettoie | panneau 3 |
+
+**Calculer et afficher sont séparés**, et c'est le point à ne pas
+re-fusionner : ajuster douze modèles GAM prend une minute, et il serait
+absurde de la repayer pour retirer une courbe d'un graphique trop chargé. Les
+panneaux 6 et 7 ont pour cela un bouton « Retracer sans recalculer » qui
+rejoue `_afficher()` sur les résultats déjà en mémoire. Le helper
+`_selecteur_affichage(session, cle)` construit le menu, et
+`_series_a_afficher(session, menu)` lit **le menu du panneau**, pas un état
+global : deux panneaux ouverts peuvent montrer des séries différentes sans se
+contredire.
+
+**Une série = un `DendroDataset` à une seule colonne.** C'est ce qui rend le
+nettoyage indépendant d'une série à l'autre : `reset()`, `cleaned_columns` et
+le cache dendro valent pour tout l'objet, donc un dataset partagé entre les
+séries d'un même fichier obligerait chaque panneau à se souvenir de n'en
+toucher qu'une colonne — et la première distraction annulerait le nettoyage
+des autres. Le coût est modeste : quatre copies d'une colonne, moins d'un
+mégaoctet pour une saison au pas de 15 minutes. En contrepartie, chaque série
+garde **son** `points_per_day` et **son** unité, ce qui est indispensable dès
+que deux fichiers n'ont pas le même pas de temps.
+
+La clé d'une série est `« fichier / colonne »` (`dendro_pechers / NLAGF1`),
+produite par `catalogue.cle_serie`. Le nom du capteur seul ne suffirait pas :
+deux placettes peuvent avoir chacune un `NLT1`.
+
+`session.dataset`, `session.colonne` et `session.chemin` sont des
+**propriétés en lecture seule** vers la série courante. Elles existent pour
+que le panneau 3, qui ne travaille jamais que sur une série, reste écrit comme
+avant. Ne pas chercher à leur donner un setter : c'est `ajouter_series` qui
+fabrique les séries.
+
+**On ne charge que les séries demandées.** `catalogue.apercu_fichier` lit
+**200 lignes** et renvoie la liste des capteurs plus la colonne de dates ;
+`catalogue.lire_colonnes` relit ensuite avec `usecols=[date] + colonnes`, les
+autres colonnes n'étant pas même décodées. Deux détails qui ont coûté :
+
+- la colonne de dates se récupère par `prepare_dataframe(...).index.name`, et
+  **non** par différence entre les colonnes d'avant et d'après — la colonne
+  d'index incrémentale disparaît elle aussi, et on se retrouve avec deux
+  candidates ;
+- `lire_colonnes` retombe sur une lecture complète suivie d'un sous-ensemble
+  si `usecols` échoue. On y perd l'économie de mémoire, pas le résultat.
+
+**Aucune colonne n'est écartée d'office du catalogue.** Les fichiers à
+en-têtes vides donnent des colonnes `Unnamed: 4` qui ne sont pas des capteurs,
+mais elles portent de vraies valeurs (−200 constant dans
+`R0F0_B2_L2A2__92236418_2025_07_24_1.csv`). Et l'inverse existe :
+`Increment_microns`, le vrai capteur de ce fichier, vaut 0 sur les 200
+premières lignes et paraîtrait donc constant. D'où le résumé min/max affiché
+par le panneau 1, dont les remarques disent bien « sur ces premières lignes »,
+et le choix laissé à l'utilisateur.
+
+**Les séries s'ajoutent, elles ne se remplacent pas.** Charger un second
+fichier n'efface pas les séries du premier — c'est tout l'objet du
+multi-séries. `retirer_series` est la seule façon de libérer la mémoire, et
+purge en même temps `selection`, `affichage` et `courante` : une clé restée
+dans `selection` alors que la série n'existe plus ferait échouer le panneau
+suivant sur une erreur de dictionnaire.
+
+**Un panneau de calcul ne doit pas s'arrêter à la première série fautive.**
+Les panneaux 4 à 7 attrapent l'exception série par série, la rapportent en
+clair et poursuivent. Sur douze séries, abandonner au premier incident
+gâcherait une minute de calcul pour rien.
 
 **Graphiques interactifs : le cycle de vie des figures n'est pas le même
 selon le rendu.** `_activer_affichage()` tente `%matplotlib widget` (ipympl)
@@ -280,15 +358,19 @@ fichier (`Path(__file__).parent.parent.parent`) pour trouver `data/`, `data2/`
 et `data_fruitiers/`. Déplacer `dendro_ui.py` casse le panneau 1 sans erreur
 explicite.
 
-**La liste des capteurs s'actualise au chargement, par notification.** Quand
-le bouton « Charger » du panneau 1 réussit, `session.notifier_nouveau_fichier()`
-exécute les écouteurs inscrits par `session.ecouter_nouveau_fichier(cle,
-callback)`. Le panneau 2 est inscrit sous la clé `« capteurs »` : il actualise
-sa liste de capteurs et remet la fenêtre de dates à l'étendue réelle du
-fichier. La clé remplace l'écouteur à chaque exécution de la cellule du
-panneau — relancer la cellule n'accumule donc pas d'écouteurs sur des widgets
-morts. Ajouter un panneau qui doit réagir au chargement d'un fichier passe par
-ce même mécanisme, avec sa propre clé.
+**Les listes de séries s'actualisent par notification.** Quand la liste des
+séries change — chargement, retrait, nouvelle sélection —
+`session.notifier_series()` exécute les écouteurs inscrits par
+`session.ecouter_series(cle, callback)`. Les clés en service aujourd'hui :
+`« capteurs »` (panneau 2), `« series chargees »` et `« nettoyage »`
+(panneaux 1 et 3), `« etat nettoyage »`, `« annees lissage »`, et une par
+menu d'affichage (`« indicateurs journaliers »`, `« ecophysiologie »`,
+`« lissage »`, `« croissance »`). La clé remplace l'écouteur à chaque
+exécution de la cellule du panneau — relancer la cellule n'accumule donc pas
+d'écouteurs sur des widgets morts. Ajouter un panneau qui doit réagir passe
+par ce même mécanisme, avec sa propre clé.
+`ecouter_nouveau_fichier` et `notifier_nouveau_fichier` restent comme alias
+des anciens noms.
 
 **Remplir `options` ne sélectionne rien** : depuis ipywidgets 8.1,
 `_propagate_options` sort sans rien faire quand `index` vaut `None`
@@ -297,30 +379,33 @@ ce même mécanisme, avec sa propre clé.
 `index = None`, et le restait après le chargement : le navigateur affichait
 pourtant le premier capteur, le premier bouton cliqué répondait « Aucun
 capteur sélectionné », et il fallait toucher le menu pour que l'outil
-démarre. D'où le `capteur.index = 0` de `remplir`, et la vérification de
-`capteur.value` — et pas seulement de `capteur.options` — dans la suite de
-tests. Même piège pour tout menu qu'un panneau remplirait après coup.
+démarre. D'où l'affectation explicite de `.value` dans chaque `remplir`, et la
+vérification de `capteur.value` — et pas seulement de `capteur.options` — dans
+la suite de tests. Même piège pour tout menu qu'un panneau remplirait après
+coup, `SelectMultiple` compris.
 
-**L'export du panneau 8 ne porte que sur le capteur courant** (octobre 2026).
-La série nettoyée exportée est `self.data[[session.colonne]]`, et le nom du
-fichier mentionne le capteur, comme les autres exports. Auparavant toutes les
-colonnes partaient, alors qu'une seule avait été nettoyée — ce qui prêtait à
-confusion. Les dates de croissance suivent le même modèle, via le paramètre
+**L'export du panneau 8 écrit un jeu de fichiers par série retenue**
+(novembre 2026 ; auparavant, le seul capteur courant). Chaque série est
+exportée seule, sous son propre nom — `{fichier}_{capteur}_{contenu}.csv` —
+puisque c'est elle, et elle seule, qui a reçu son nettoyage. Les dates de
+croissance suivent le même modèle, via le paramètre
 `file_name` ajouté à `write_start_stop_dates_in_csv` et à
 `DendroDataset.export_growth_dates`. Dans ce fichier, la première colonne
 s'appelle `year` et non `name` : la branche GAM produit un dictionnaire indexé
 par année, d'où le paramètre `name_col` de `put_start_stop_dates_in_dataframe`.
 
 L'export du taux maximal (`_taux_maximal.csv`) est **mis en commentaire** dans
-`panneau_export`. `session.resume_croissance` est toujours calculé et affiché
-par le panneau 7 : seule l'écriture du fichier est désactivée. À trancher —
-réactiver ou supprimer — plutôt qu'à laisser en commentaire.
+`_exporter_une_serie`. `serie.resume_croissance` est toujours calculé et
+affiché par le panneau 7 : seule l'écriture du fichier est désactivée. À
+trancher — réactiver ou supprimer — plutôt qu'à laisser en commentaire.
 
-**`DendroDataset.cleaned_columns` trace les nettoyages mais ne sert encore à
-rien.** Le dictionnaire est rempli par `_record_cleaning` à chaque `clean`
-(seuils, pas de temps, nombre de corrections par colonne) et vidé par `reset`.
-Il est prévu pour le traitement de plusieurs séries à la fois ; aucun panneau
-ne le lit aujourd'hui. Noter que `clean` demande désormais le rapport à
+**`DendroDataset.cleaned_columns` sert enfin.** Le dictionnaire est rempli
+par `_record_cleaning` à chaque `clean` (seuils, pas de temps, nombre de
+corrections par colonne) et vidé par `reset`. Depuis le multi-séries,
+`Serie.nettoyee()` le lit pour que le panneau 3 affiche « n série(s)
+nettoyée(s) sur m » et le panneau 2 une colonne « Nettoyée ». C'est la trace
+fiable : comparer les données à l'original ne dirait pas si un nettoyage sans
+effet a eu lieu. Noter que `clean` demande désormais le rapport à
 `clean_lvdt_data` dans tous les cas, `report=False` ne changeant plus que la
 valeur retournée.
 

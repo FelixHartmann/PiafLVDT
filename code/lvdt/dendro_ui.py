@@ -23,6 +23,7 @@ import numpy as np
 import pandas as pd
 from IPython.display import display, clear_output
 
+from catalogue import apercu_fichier, cle_serie, lire_colonnes
 from DendroDataset import DendroDataset
 from plot_utils import plot_overlay
 
@@ -150,90 +151,337 @@ _STYLE = {"description_width": "150px"}
 # État partagé
 # ---------------------------------------------------------------------------
 
+class Serie:
+    """
+    Une série chargée : sa provenance, ses données, ses résultats.
+
+    Chaque série porte **son propre `DendroDataset`, à une seule colonne**.
+    C'est ce qui rend le nettoyage indépendant d'une série à l'autre, et les
+    seuils de détection des sauts d'aiguille sont justement très spécifiques à
+    chaque capteur. `reset()`, `cleaned_columns` et le cache dendro valent pour
+    tout l'objet : un dataset partagé entre les séries d'un même fichier
+    obligerait chaque panneau à se souvenir de n'en toucher qu'une colonne, et
+    la première distraction annulerait le nettoyage des autres.
+
+    Le coût en mémoire est modeste. Un dataset garde quatre copies de sa
+    colonne (`data`, `raw_data`, `original_data`, `na_flags`), soit moins d'un
+    mégaoctet pour une saison au pas de 15 minutes.
+    """
+
+    def __init__(self, cle, chemin, colonne, dataset, unite, grandeur):
+
+        self.cle = cle
+        self.chemin = chemin
+        self.colonne = colonne
+        self.dataset = dataset
+        self.unite = unite
+        self.grandeur = grandeur
+
+        self.reinitialiser_resultats()
+
+    def reinitialiser_resultats(self):
+        """
+        Oublie tout ce qui a été calculé sur cette série.
+
+        À appeler dès que les données changent sous les résultats — un
+        nettoyage, une annulation. Les garder ferait exporter des tableaux qui
+        ne correspondent plus à la série affichée.
+        """
+
+        # Étape 4 : un seul tableau, statistiques et cycle réunis.
+        self.indicateurs = None
+
+        # Étape 5
+        self.ecophysio = None
+
+        # Étape 6
+        self.serie_journaliere = None
+        self.serie_normalisee = None
+        self.normalisee = False
+        self.ajustement = None
+        self.serie_ajustee = None
+
+        # Étape 7
+        self.dates_croissance = None
+        self.resume_croissance = None
+
+    # -- accès pratiques ----------------------------------------------------
+
+    def valeurs(self, debut=None, fin=None):
+        """
+        La série elle-même, restreinte à la fenêtre d'analyse.
+        """
+
+        return self.dataset.data[self.colonne].loc[debut:fin]
+
+    def medianes_journalieres(self, debut=None, fin=None):
+        """
+        Médianes journalières sur la fenêtre d'analyse.
+        """
+
+        return self.valeurs(debut, fin).resample("D").median().dropna()
+
+    def annees(self, debut=None, fin=None):
+
+        return sorted(self.medianes_journalieres(debut, fin).index.year.unique())
+
+    def nettoyee(self):
+        """
+        Vrai si cette série a reçu un nettoyage des sauts d'aiguille.
+
+        `cleaned_columns` est rempli par `DendroDataset._record_cleaning` et
+        vidé par `reset()` : c'est la trace fiable, là où comparer les données
+        à l'original ne dirait pas si un nettoyage sans effet a eu lieu.
+        """
+
+        return bool(self.dataset.cleaned_columns)
+
+
 class Session:
     """
     État partagé entre les panneaux.
 
     Un seul objet `Session` circule dans tout le notebook. Chaque panneau y
     lit ce que les précédents ont produit et y dépose ses propres résultats.
+
+    Trois listes de séries, et il faut les distinguer :
+
+    - `series` : tout ce qui est **chargé en mémoire** (panneau 1) ;
+    - `selection` : ce que les panneaux 4 à 8 **calculent** (panneau 2) ;
+    - `affichage` : ce qui est **tracé**, un sous-ensemble de la sélection.
+
+    Calculer et afficher sont séparés parce qu'ils n'ont pas le même coût :
+    ajuster douze modèles GAM prend une minute, et il serait absurde de la
+    repayer pour simplement retirer une courbe d'un graphique trop chargé.
     """
 
     def __init__(self, dossiers_donnees=None):
 
         self.dossiers_donnees = dossiers_donnees
 
-        # Étape 1
-        self.chemin = None
-        self.dataset = None
+        # Étape 1 : fichiers inspectés (en-têtes seulement), puis séries
+        # réellement chargées. Les deux dictionnaires grandissent au fil des
+        # clics et ne sont jamais reconstruits en bloc.
+        self.fichiers = {}   # chemin -> apercu_fichier(chemin)
+        self.series = {}     # clé -> Serie, dans l'ordre d'ajout
 
         # Étape 2
-        self.colonne = None
+        self.selection = []  # clés traitées par les panneaux 4 à 8
+        self.affichage = []  # clés tracées, sous-ensemble de la sélection
         self.date_debut = None
         self.date_fin = None
 
-        # Étape 4 : un seul tableau, statistiques et cycle réunis
-        self.indicateurs = None
+        # Étape 3 : la série sur laquelle travaille le panneau de nettoyage.
+        # Le nettoyage reste série par série, les sauts d'aiguille n'ayant
+        # aucune raison de se ressembler d'un capteur à l'autre.
+        self.courante = None
 
-        # Étape 5
-        self.ecophysio = None
-
-        # Étape 5
-        self.serie_journaliere = None
-        self.serie_normalisee = None
-        self.normalisee = False
-        self.ajustement = None
-
-        # Étape 6
-        self.dates_croissance = None
-        self.resume_croissance = None
-
-        # Écouteurs à exécuter à chaque chargement de fichier : le panneau 2
-        # y actualise sa liste de capteurs.
-        self._ecouteurs_nouveau_fichier = {}
+        # Écouteurs à exécuter quand la liste des séries change : les panneaux
+        # 2, 3 et suivants y actualisent leurs menus.
+        self._ecouteurs = {}
 
     # -- accès pratiques ----------------------------------------------------
 
-    def serie_fenetre(self):
+    def serie(self, cle=None):
         """
-        Série du capteur choisi, restreinte à la fenêtre d'analyse.
-        """
-
-        serie = self.dataset.data[self.colonne]
-
-        return serie.loc[self.date_debut:self.date_fin]
-
-    def medianes_journalieres(self):
-        """
-        Médianes journalières du capteur choisi sur la fenêtre d'analyse.
+        Une série par sa clé, ou la série courante à défaut.
         """
 
-        return self.serie_fenetre().resample("D").median().dropna()
+        cle = cle if cle is not None else self.courante
 
-    def annees(self):
+        return self.series.get(cle)
 
-        serie = self.medianes_journalieres()
+    def series_selectionnees(self):
+        """
+        Les séries que les panneaux de calcul doivent traiter.
+        """
 
-        return sorted(serie.index.year.unique())
+        return [self.series[c] for c in self.selection if c in self.series]
+
+    def series_affichees(self):
+        """
+        Les séries à tracer : l'affichage, réduit à ce qui est sélectionné.
+
+        La réduction se fait ici plutôt qu'à chaque changement de sélection :
+        une seule règle, impossible à contourner par un panneau distrait.
+        """
+
+        return [
+            self.series[c] for c in self.affichage
+            if c in self.series and c in self.selection
+        ]
+
+    @property
+    def dataset(self):
+        """
+        Le `DendroDataset` de la série courante.
+
+        Raccourci en lecture seule : le panneau de nettoyage et les messages
+        de l'interface parlent tous de « la série », au singulier.
+        """
+
+        serie = self.serie()
+
+        return serie.dataset if serie is not None else None
+
+    @property
+    def colonne(self):
+        """
+        Le nom de colonne de la série courante, dans son fichier d'origine.
+        """
+
+        serie = self.serie()
+
+        return serie.colonne if serie is not None else None
+
+    @property
+    def chemin(self):
+        """
+        Le fichier d'où vient la série courante.
+        """
+
+        serie = self.serie()
+
+        return serie.chemin if serie is not None else None
+
+    def etendue(self):
+        """
+        Première et dernière mesure, toutes séries chargées confondues.
+
+        Sert à pré-remplir la fenêtre d'analyse : avec des fichiers de
+        campagnes différentes, la fenêtre doit couvrir l'union, pas la seule
+        première série chargée.
+        """
+
+        if not self.series:
+            return None, None
+
+        debuts = [s.dataset.data.index.min() for s in self.series.values()]
+        fins = [s.dataset.data.index.max() for s in self.series.values()]
+
+        return min(debuts), max(fins)
+
+    # -- chargement et retrait ----------------------------------------------
+
+    def ajouter_series(self, chemin, colonnes, unite="um", grandeur="diameter",
+                       points_par_jour=None):
+        """
+        Charge les colonnes demandées d'un fichier, une série chacune.
+
+        Le fichier n'est lu **qu'une fois** quelle que soit la quantité de
+        colonnes demandées, puis scindé : c'est ce qui évite de le relire
+        douze fois pour en tirer douze capteurs.
+
+        `points_par_jour` à None laisse `DendroDataset` déduire le pas de
+        temps du fichier, ce qui est le bon réglage dans presque tous les cas.
+
+        Returns
+        -------
+        list of str
+            Les clés des séries ajoutées.
+        """
+
+        if chemin not in self.fichiers:
+            self.fichiers[chemin] = apercu_fichier(chemin)
+
+        catalogue = self.fichiers[chemin]
+
+        tableau = lire_colonnes(chemin, colonnes, catalogue["date"])
+
+        ajoutees = []
+
+        for colonne in colonnes:
+
+            cle = cle_serie(chemin, colonne)
+
+            # Deux dossiers peuvent porter un fichier de même nom. On numérote
+            # plutôt que d'écraser en silence la série déjà chargée.
+            if cle in self.series and self.series[cle].chemin != chemin:
+                numero = 2
+                while f"{cle} ({numero})" in self.series:
+                    numero += 1
+                cle = f"{cle} ({numero})"
+
+            # `[[colonne]]` et non `[colonne]` : `DendroDataset` attend un
+            # DataFrame, et une Series lui ferait prendre les dates pour des
+            # colonnes.
+            dataset = DendroDataset(
+                tableau[[colonne]].copy(),
+                units=unite,
+                metric=grandeur,
+                points_per_day=points_par_jour,
+            )
+
+            self.series[cle] = Serie(
+                cle=cle,
+                chemin=chemin,
+                colonne=colonne,
+                dataset=dataset,
+                unite=unite,
+                grandeur=grandeur,
+            )
+
+            ajoutees.append(cle)
+
+            if cle not in self.selection:
+                self.selection.append(cle)
+
+            if cle not in self.affichage:
+                self.affichage.append(cle)
+
+        if self.courante is None and ajoutees:
+            self.courante = ajoutees[0]
+
+        self.notifier_series()
+
+        return ajoutees
+
+    def retirer_series(self, cles):
+        """
+        Oublie des séries et libère la mémoire qu'elles occupaient.
+        """
+
+        for cle in list(cles):
+
+            self.series.pop(cle, None)
+
+            if cle in self.selection:
+                self.selection.remove(cle)
+
+            if cle in self.affichage:
+                self.affichage.remove(cle)
+
+            if self.courante == cle:
+                self.courante = None
+
+        if self.courante is None and self.series:
+            self.courante = next(iter(self.series))
+
+        self.notifier_series()
 
     # -- notifications ------------------------------------------------------
 
-    def ecouter_nouveau_fichier(self, cle, callback):
+    def ecouter_series(self, cle, callback):
         """
-        Exécute une action à chaque chargement de fichier.
+        Exécute une action à chaque changement de la liste des séries.
 
         La clé identifie le panneau : relancer la cellule du panneau remplace
         l'écouteur plutôt que d'en accumuler un sur ses anciens widgets.
         """
 
-        self._ecouteurs_nouveau_fichier[cle] = callback
+        self._ecouteurs[cle] = callback
 
-    def notifier_nouveau_fichier(self):
+    def notifier_series(self):
         """
-        Annonce qu'un fichier vient d'être chargé.
+        Annonce que la liste des séries a changé.
         """
 
-        for callback in list(self._ecouteurs_nouveau_fichier.values()):
+        for callback in list(self._ecouteurs.values()):
             callback()
+
+    # Anciens noms, conservés pour le code et les notebooks non mis à jour.
+    ecouter_nouveau_fichier = ecouter_series
+    notifier_nouveau_fichier = notifier_series
 
 
 # ---------------------------------------------------------------------------
@@ -389,19 +637,31 @@ def _verifier(session, sortie, etape):
     """
 
     manques = {
-        "fichier": (
-            session.dataset is None,
-            "Chargez d'abord un fichier, dans le panneau « Fichier ».",
+        "series": (
+            not session.series,
+            "Chargez d'abord des séries, dans le panneau « Fichiers et "
+            "séries ».",
         ),
-        "capteur": (
-            session.colonne is None,
-            "Choisissez d'abord un capteur, dans le panneau « Capteur et période ».",
+        "selection": (
+            not session.series_selectionnees(),
+            "Aucune série retenue pour l'analyse. Choisissez-en au moins une "
+            "dans le panneau « Séries à analyser et période ».",
+        ),
+        "courante": (
+            session.serie() is None,
+            "Choisissez d'abord la série à nettoyer.",
         ),
         "lissage": (
-            session.ajustement is None,
-            "Ajustez d'abord le modèle GAM, dans le panneau « Lissage ».",
+            not any(s.ajustement is not None
+                    for s in session.series_selectionnees()),
+            "Ajustez d'abord le modèle GAM, dans le panneau « Lissage », sur "
+            "au moins une des séries retenues.",
         ),
     }
+
+    # Anciens noms d'étapes, conservés pour ne pas réécrire tous les appels.
+    manques["fichier"] = manques["series"]
+    manques["capteur"] = manques["courante"]
 
     probleme, consigne = manques[etape]
 
@@ -478,6 +738,118 @@ def _tracer_par_variable(
     return tracees
 
 
+def _selecteur_affichage(session, cle_ecouteur, rangs=6):
+    """
+    Menu « Séries à afficher », commun aux panneaux de résultats.
+
+    Le calcul porte sur la sélection du panneau 2, le tracé sur ce menu-ci :
+    on peut donc calculer douze séries une fois et n'en regarder que trois,
+    puis changer d'avis sans rien recalculer. Sur le lissage GAM, qui coûte
+    quelques secondes par série, c'est la différence entre une minute d'attente
+    et aucune.
+
+    Le menu s'actualise seul quand des séries sont chargées, retirées ou
+    désélectionnées, par le mécanisme d'écouteurs de la session. La clé
+    identifie le panneau : relancer sa cellule remplace l'écouteur au lieu
+    d'en empiler un sur des widgets morts.
+    """
+
+    menu = widgets.SelectMultiple(
+        options=[],
+        description="Séries à afficher :",
+        rows=rangs,
+        layout=_LARGEUR,
+        style={"description_width": "150px"},
+    )
+
+    def remplir(_=None):
+
+        disponibles = list(session.selection)
+
+        # On retient ce qui était déjà affiché, et tout par défaut.
+        retenues = [c for c in menu.value if c in disponibles] or disponibles
+
+        menu.options = disponibles
+        menu.value = tuple(retenues)
+
+    session.ecouter_series(cle_ecouteur, remplir)
+
+    remplir()
+
+    return menu
+
+
+def _series_a_afficher(session, menu):
+    """
+    Les séries que ce panneau doit tracer, d'après son menu d'affichage.
+
+    C'est le menu du panneau qui fait foi, pas un état global : deux panneaux
+    peuvent montrer des séries différentes sans se contredire. La valeur est
+    tout de même recopiée dans la session, pour que le reste de l'interface
+    sache ce qui a été regardé en dernier.
+    """
+
+    session.affichage = list(menu.value)
+
+    return [
+        session.series[cle] for cle in menu.value
+        if cle in session.series and cle in session.selection
+    ]
+
+
+def _selecteur_serie(session, cle_ecouteur, description="Série :"):
+    """
+    Menu à choix unique sur les séries chargées, écrit dans `session.courante`.
+
+    Sert au nettoyage, qui reste série par série : les seuils de détection des
+    sauts d'aiguille n'ont aucune raison de se ressembler d'un capteur à
+    l'autre.
+    """
+
+    menu = widgets.Dropdown(
+        options=[],
+        description=description,
+        layout=_LARGEUR,
+        style=_STYLE,
+    )
+
+    def remplir(_=None):
+
+        menu.options = list(session.series)
+
+        if session.courante in menu.options:
+            menu.value = session.courante
+
+        # Remplir `options` ne sélectionne rien : voir le piège ipywidgets 8.1
+        # commenté dans `panneau_series`.
+        elif menu.index is None and menu.options:
+            menu.index = 0
+
+    def noter(changement):
+        session.courante = changement["new"]
+
+    menu.observe(noter, names="value")
+
+    session.ecouter_series(cle_ecouteur, remplir)
+
+    remplir()
+
+    return menu
+
+
+def _avancement(statut, fait, total, quoi):
+    """
+    Affiche l'avancement d'un calcul série par série.
+
+    Un bouton qui reste muet une minute passe pour un bouton en panne.
+    """
+
+    statut.value = (
+        f"<span style='color:#1d4ed8'>{quoi} — série {fait} sur "
+        f"{total}…</span>"
+    )
+
+
 def _panneau(titre, sous_titre, reglages, boutons, statut, sortie):
     """
     Assemble la mise en page commune à tous les panneaux.
@@ -523,9 +895,47 @@ def _fichiers_disponibles(dossiers):
     return fichiers
 
 
+def _resume_des_series(series):
+    """
+    Tableau récapitulatif des séries chargées.
+    """
+
+    lignes = []
+
+    for serie in series:
+
+        donnees = serie.dataset.data
+
+        pas = donnees.index.to_series().diff().median()
+
+        lignes.append({
+            "Série": serie.cle,
+            "Fichier": Path(serie.chemin).name,
+            "Colonne": serie.colonne,
+            "Lignes": f"{len(donnees):,}".replace(",", " "),
+            "Début": f"{donnees.index.min():%Y-%m-%d}",
+            "Fin": f"{donnees.index.max():%Y-%m-%d}",
+            "Pas": str(pas),
+            "Points/jour": serie.dataset.points_per_day,
+            "Unité": serie.unite,
+        })
+
+    return pd.DataFrame(lignes)
+
+
 def panneau_fichier(session):
     """
-    Choix et chargement du fichier de mesures.
+    Inspection des fichiers et chargement des séries choisies.
+
+    Le panneau se lit en trois temps : inspecter des fichiers, choisir des
+    séries parmi celles qu'ils contiennent, charger ces séries-là.
+
+    L'inspection ne lit que les premières lignes de chaque fichier
+    (`catalogue.apercu_fichier`) : la liste des capteurs est donc disponible
+    sans qu'aucune donnée ait été chargée. Seules les séries effectivement
+    demandées entrent ensuite en mémoire, ce qui permet de puiser une colonne
+    dans un fichier qui en porte douze, et de travailler sur plusieurs
+    fichiers sans tous les ouvrir.
     """
 
     dossiers = session.dossiers_donnees or _dossiers_par_defaut()
@@ -536,9 +946,10 @@ def panneau_fichier(session):
         (f"{c.parent.name} / {c.name}", str(c)) for c in fichiers
     ]
 
-    liste = widgets.Dropdown(
-        options=options or [("Aucun fichier trouvé", "")],
-        description="Fichier :",
+    liste = widgets.SelectMultiple(
+        options=options,
+        description="Fichiers :",
+        rows=6,
         layout=_LARGEUR,
         style=_STYLE,
     )
@@ -549,6 +960,22 @@ def panneau_fichier(session):
         description="Autre chemin :",
         layout=_LARGEUR,
         style=_STYLE,
+    )
+
+    series_dispo = widgets.SelectMultiple(
+        options=[],
+        description="Séries du ou des fichiers :",
+        rows=8,
+        layout=_LARGEUR,
+        style={"description_width": "150px"},
+    )
+
+    series_chargees = widgets.SelectMultiple(
+        options=[],
+        description="Séries chargées :",
+        rows=6,
+        layout=_LARGEUR,
+        style={"description_width": "150px"},
     )
 
     unites = widgets.Dropdown(
@@ -591,95 +1018,256 @@ def panneau_fichier(session):
         "« Points par jour » à 0 : le pas de temps est déduit du fichier, "
         "ce qui est le bon réglage dans presque tous les cas. Ce nombre met "
         "les vitesses de croissance à l'échelle du jour : une valeur fausse "
-        "les décale d'autant, sans message d'erreur."
+        "les décale d'autant, sans message d'erreur.<br>"
+        "Ces trois réglages s'appliquent aux séries chargées par le clic "
+        "suivant. Pour des fichiers d'unités différentes — des millimètres "
+        "d'un côté, des microns de l'autre — chargez-les en deux fois, avec "
+        "le bon réglage chaque fois : chaque série garde ensuite le sien."
         "</div>"
     )
 
-    bouton = widgets.Button(
-        description="Charger le fichier",
+    inspecter = widgets.Button(
+        description="1. Inspecter les fichiers",
+        icon="search",
+    )
+
+    charger = widgets.Button(
+        description="2. Charger les séries choisies",
         button_style="primary",
         icon="folder-open",
+    )
+
+    retirer = widgets.Button(
+        description="Retirer les séries chargées",
+        icon="trash",
     )
 
     statut = widgets.HTML("")
     sortie = widgets.Output()
 
-    def action():
+    def _chemins_demandes():
+        """
+        Fichiers à inspecter : ceux de la liste, plus le chemin saisi à la main.
+        """
 
-        chemin = autre.value.strip() or liste.value
+        chemins = list(liste.value)
 
-        if not chemin:
-            _message(sortie, "Aucun fichier sélectionné.", "attention")
+        saisi = autre.value.strip()
+
+        if saisi:
+            chemins.append(saisi)
+
+        return chemins
+
+    def actualiser_chargees(_=None):
+        """
+        Reflète la liste des séries en mémoire.
+        """
+
+        series_chargees.options = list(session.series)
+
+    session.ecouter_series("series chargees", actualiser_chargees)
+
+    actualiser_chargees()
+
+    def action_inspecter():
+
+        chemins = _chemins_demandes()
+
+        if not chemins:
+            _message(
+                sortie,
+                "Aucun fichier sélectionné. Choisissez-en un ou plusieurs "
+                "dans la liste, en maintenant Ctrl.",
+                "attention",
+            )
             return
 
-        if not Path(chemin).exists():
-            _message(sortie, f"Fichier introuvable : {chemin}", "erreur")
+        refus = []
+
+        for chemin in chemins:
+
+            if not Path(chemin).exists():
+                refus.append(f"{chemin} : fichier introuvable")
+                continue
+
+            try:
+                session.fichiers[chemin] = apercu_fichier(chemin)
+
+            except Exception as erreur:
+                # Un fichier illisible ne doit pas emporter les autres.
+                refus.append(f"{Path(chemin).name} : {erreur}")
+
+        # Le menu réunit les séries de tous les fichiers inspectés jusqu'ici,
+        # et pas seulement de la dernière fournée : c'est ce qui permet de
+        # composer une sélection prise dans plusieurs fichiers.
+        propositions = []
+
+        for chemin, catalogue in session.fichiers.items():
+            for colonne in catalogue["colonnes"]:
+                propositions.append(
+                    (cle_serie(chemin, colonne), (chemin, colonne))
+                )
+
+        series_dispo.options = propositions
+
+        if refus:
+            _message(
+                sortie,
+                "<b>Fichier(s) non lu(s) :</b><br>" + "<br>".join(refus),
+                "attention",
+            )
+
+        if not propositions:
             return
 
-        brut = DendroDataset.load(chemin)
-
-        # `load` applique son unité par défaut. On reconstruit donc l'objet,
-        # mais sur le DataFrame brut, avant conversion : reconstruire sur
-        # `brut.data` appliquerait la conversion de `load` puis celle
-        # choisie ici, soit deux conversions en une.
-        dataset = DendroDataset(
-            brut.raw_data,
-            units=unites.value,
-            metric=grandeur.value,
-            # 0 laisse `DendroDataset.__init__` déduire le pas du fichier.
-            points_per_day=points.value if points.value > 0 else None,
+        _message(
+            sortie,
+            f"<b>{len(session.fichiers)} fichier(s) inspecté(s), "
+            f"{len(propositions)} série(s) disponible(s).</b><br>"
+            "Rien n'est encore chargé : seules les premières lignes ont été "
+            "lues. Choisissez les séries voulues ci-dessus, puis « Charger ».",
+            "ok",
         )
 
-        session.chemin = chemin
-        session.dataset = dataset
-        session.colonne = None
+        for chemin, catalogue in session.fichiers.items():
 
-        # Les panneaux en aval apprennent l'arrivée du fichier : le panneau 2
-        # actualise alors sa liste de capteurs.
-        session.notifier_nouveau_fichier()
+            with sortie:
+                display(widgets.HTML(
+                    f"<b>{Path(chemin).name}</b> — colonne de dates : "
+                    f"<code>{catalogue['date']}</code>"
+                ))
+                display(catalogue["resume"].style.hide(axis="index"))
 
-        donnees = dataset.data
+        _message(
+            sortie,
+            "Les minimums et maximums ci-dessus portent sur les premières "
+            "lignes seulement. Ils servent à repérer les colonnes qui ne sont "
+            "pas des capteurs, mais une série peut très bien démarrer à zéro.",
+            "info",
+        )
 
-        pas = donnees.index.to_series().diff().median()
+    def action_charger():
 
-        resume = pd.DataFrame({
-            "Information": [
-                "Fichier",
-                "Lignes",
-                "Première mesure",
-                "Dernière mesure",
-                "Pas de temps médian",
-                "Colonnes",
-            ],
-            "Valeur": [
-                Path(chemin).name,
-                f"{len(donnees):,}".replace(",", " "),
-                f"{donnees.index.min():%Y-%m-%d %H:%M}",
-                f"{donnees.index.max():%Y-%m-%d %H:%M}",
-                str(pas),
-                str(len(donnees.columns)),
-            ],
-        })
+        demandees = list(series_dispo.value)
 
-        _message(sortie, "<b>Fichier chargé.</b>", "ok")
+        if not demandees:
+            _message(
+                sortie,
+                "Aucune série choisie. Inspectez d'abord un fichier, puis "
+                "choisissez des séries dans la liste, en maintenant Ctrl pour "
+                "en prendre plusieurs.",
+                "attention",
+            )
+            return
+
+        # Regroupées par fichier : chacun n'est lu qu'une fois, quel que soit
+        # le nombre de colonnes qu'on lui demande.
+        par_fichier = {}
+
+        for chemin, colonne in demandees:
+            par_fichier.setdefault(chemin, []).append(colonne)
+
+        # Recharger une série déjà en mémoire la remplace par une version
+        # neuve, donc annule son nettoyage et ses résultats. C'est le
+        # comportement voulu — on recharge pour repartir de zéro — mais il
+        # doit être dit, sans quoi un clic de trop efface un réglage patient.
+        rechargees = [
+            cle_serie(chemin, colonne)
+            for chemin, colonnes in par_fichier.items()
+            for colonne in colonnes
+            if cle_serie(chemin, colonne) in session.series
+        ]
+
+        ajoutees = []
+        refus = []
+
+        for chemin, colonnes in par_fichier.items():
+
+            try:
+                ajoutees.extend(session.ajouter_series(
+                    chemin,
+                    colonnes,
+                    unite=unites.value,
+                    grandeur=grandeur.value,
+                    # 0 laisse `DendroDataset` déduire le pas du fichier.
+                    points_par_jour=points.value if points.value > 0 else None,
+                ))
+
+            except Exception as erreur:
+                refus.append(f"{Path(chemin).name} : {erreur}")
+
+        if refus:
+            _message(
+                sortie,
+                "<b>Série(s) non chargée(s) :</b><br>" + "<br>".join(refus),
+                "erreur",
+            )
+
+        if not ajoutees:
+            return
+
+        _message(
+            sortie,
+            f"<b>{len(ajoutees)} série(s) chargée(s).</b> "
+            f"{len(session.series)} série(s) en mémoire au total, toutes "
+            "retenues pour l'analyse. Le panneau 2 permet d'en écarter."
+            + (f"<br><b>Rechargée(s) depuis le fichier :</b> "
+               f"{', '.join(rechargees)} — leur nettoyage et leurs résultats "
+               "sont à refaire." if rechargees else ""),
+            "ok",
+        )
 
         with sortie:
-            display(resume.style.hide(axis="index"))
-            display(widgets.HTML(
-                "<b>Colonnes disponibles :</b><br>"
-                + "<br>".join(str(c) for c in donnees.columns)
-            ))
+            display(
+                _resume_des_series(session.series.values())
+                .style.hide(axis="index")
+            )
 
-    bouton.on_click(lambda _: _executer(
-        bouton, statut, sortie, action, "Lecture du fichier…"
+    def action_retirer():
+
+        a_retirer = list(series_chargees.value)
+
+        if not a_retirer:
+            _message(
+                sortie,
+                "Aucune série choisie dans « Séries chargées ».",
+                "attention",
+            )
+            return
+
+        session.retirer_series(a_retirer)
+
+        _message(
+            sortie,
+            f"<b>{len(a_retirer)} série(s) retirée(s).</b> "
+            f"Il en reste {len(session.series)} en mémoire.",
+            "ok",
+        )
+
+    inspecter.on_click(lambda _: _executer(
+        inspecter, statut, sortie, action_inspecter, "Lecture des en-têtes…"
+    ))
+
+    charger.on_click(lambda _: _executer(
+        charger, statut, sortie, action_charger, "Chargement des séries…"
+    ))
+
+    retirer.on_click(lambda _: _executer(
+        retirer, statut, sortie, action_retirer, "Retrait…"
     ))
 
     return _panneau(
-        "1. Fichier",
-        "Choisissez le fichier de mesures, puis cliquez sur « Charger ».",
-        [liste, autre, widgets.HBox([unites, grandeur, points]),
-         note_points],
-        [bouton],
+        "1. Fichiers et séries",
+        "Trois temps : <b>inspecter</b> un ou plusieurs fichiers, ce qui en "
+        "donne la liste des séries sans rien charger ; <b>choisir</b> les "
+        "séries voulues, éventuellement dans plusieurs fichiers ; les "
+        "<b>charger</b>. Seules les séries demandées occupent de la mémoire. "
+        "Maintenez Ctrl pour faire plusieurs choix dans une liste.",
+        [liste, autre, series_dispo,
+         widgets.HBox([unites, grandeur, points]), note_points,
+         series_chargees],
+        [inspecter, charger, retirer],
         statut,
         sortie,
     )
@@ -689,16 +1277,26 @@ def panneau_fichier(session):
 # 2. Capteur et période
 # ---------------------------------------------------------------------------
 
-def panneau_capteur(session):
+def panneau_series(session):
     """
-    Choix du capteur et de la fenêtre d'analyse.
+    Choix des séries à analyser et de la fenêtre de dates.
+
+    Les séries retenues ici sont celles que les panneaux 4 à 8 calculeront.
+    L'affichage se règle ensuite panneau par panneau, parmi ces séries-là :
+    on peut calculer une fois et regarder plusieurs fois.
+
+    La fenêtre de dates est **commune à toutes les séries**. Avec des fichiers
+    de campagnes différentes, elle est pré-remplie sur l'union des périodes, et
+    le tableau donne la période réelle de chacune pour que les écarts se
+    voient.
     """
 
-    capteur = widgets.Dropdown(
+    capteur = widgets.SelectMultiple(
         options=[],
-        description="Capteur :",
+        description="Séries à analyser :",
+        rows=8,
         layout=_LARGEUR,
-        style=_STYLE,
+        style={"description_width": "150px"},
     )
 
     debut = widgets.DatePicker(
@@ -721,7 +1319,7 @@ def panneau_capteur(session):
     )
 
     bouton = widgets.Button(
-        description="Voir la série",
+        description="Voir les séries",
         button_style="primary",
         icon="line-chart",
     )
@@ -731,90 +1329,126 @@ def panneau_capteur(session):
 
     def remplir(_=None):
 
-        if session.dataset is None:
-            capteur.options = []
+        disponibles = list(session.series)
+
+        # On garde ce qui était déjà retenu, et tout par défaut : charger une
+        # série de plus ne doit pas défaire une sélection patiemment réglée.
+        retenues = [c for c in capteur.value if c in disponibles]
+
+        capteur.options = disponibles
+
+        # Remplir `options` ne sélectionne rien : depuis ipywidgets 8.1,
+        # `_propagate_options` sort sans rien faire quand `index` vaut None
+        # (« we don't want to force a selection if the options list changed »,
+        # widget_selection.py). Le menu du panneau est construit vide, donc
+        # avec index None, et le restait après le chargement : le navigateur
+        # affichait pourtant la première série, le premier bouton cliqué
+        # répondait « aucune série », et il fallait toucher le menu pour que
+        # l'outil démarre.
+        capteur.value = tuple(retenues or disponibles)
+
+        # Pré-remplit la fenêtre sur l'étendue de toutes les séries chargées.
+        premier, dernier = session.etendue()
+
+        if premier is None:
             return
 
-        colonnes = list(session.dataset.data.columns)
-
-        capteur.options = colonnes
-
-        # Sélectionne le premier capteur quand aucun ne l'est encore.
-        #
-        # Remplir `options` ne suffit pas : depuis ipywidgets 8.1,
-        # `_propagate_options` sort sans rien faire quand `index` vaut None
-        # (« we don't want to force a selection if the options list
-        # changed », widget_selection.py). Le menu du panneau est construit
-        # vide, donc avec index None, et le restait après le chargement : le
-        # navigateur affichait pourtant le premier capteur, le premier bouton
-        # cliqué répondait « Aucun capteur sélectionné », et il fallait
-        # toucher le menu pour que l'outil démarre.
-        if capteur.index is None and colonnes:
-            capteur.index = 0
-
-        # Pré-remplit la fenêtre avec l'étendue réelle des mesures.
-        index = session.dataset.data.index
-
         if debut.value is None:
-            debut.value = index.min().date()
+            debut.value = premier.date()
 
         if fin.value is None:
-            fin.value = index.max().date()
+            fin.value = dernier.date()
 
     def action():
 
-        if not _verifier(session, sortie, "fichier"):
+        if not _verifier(session, sortie, "series"):
             return
 
         if not capteur.value:
-            _message(sortie, "Aucun capteur sélectionné.", "attention")
-            return
-
-        session.colonne = capteur.value
-        session.date_debut = pd.Timestamp(debut.value) if debut.value else None
-        session.date_fin = pd.Timestamp(fin.value) if fin.value else None
-
-        serie = session.serie_fenetre().dropna()
-
-        if serie.empty:
             _message(
                 sortie,
-                "La fenêtre choisie ne contient aucune mesure.",
+                "Aucune série retenue. Choisissez-en au moins une dans la "
+                "liste, en maintenant Ctrl pour en prendre plusieurs.",
                 "attention",
             )
             return
 
-        figure = session.dataset.plot_overlay(
-            {session.colonne: (serie, {"linewidth": 0.8})},
-            title=f"{session.colonne} — série sur la fenêtre choisie",
+        session.selection = list(capteur.value)
+        session.date_debut = pd.Timestamp(debut.value) if debut.value else None
+        session.date_fin = pd.Timestamp(fin.value) if fin.value else None
+
+        # La sélection a changé : les panneaux de résultats réduisent leur
+        # menu d'affichage à ce qui reste.
+        session.notifier_series()
+
+        courbes = {}
+        lignes = []
+        vides = []
+
+        for serie in session.series_selectionnees():
+
+            valeurs = serie.valeurs(session.date_debut, session.date_fin).dropna()
+
+            if valeurs.empty:
+                vides.append(serie.cle)
+                continue
+
+            courbes[serie.cle] = (valeurs, {"linewidth": 0.8})
+
+            lignes.append({
+                "Série": serie.cle,
+                "Mesures dans la fenêtre": f"{len(valeurs):,}".replace(",", " "),
+                "Première": f"{valeurs.index.min():%Y-%m-%d}",
+                "Dernière": f"{valeurs.index.max():%Y-%m-%d}",
+                "Minimum": round(float(valeurs.min()), 2),
+                "Maximum": round(float(valeurs.max()), 2),
+                "Nettoyée": "oui" if serie.nettoyee() else "non",
+            })
+
+        if not courbes:
+            _message(
+                sortie,
+                "La fenêtre choisie ne contient aucune mesure, pour aucune "
+                "des séries retenues.",
+                "attention",
+            )
+            return
+
+        _message(
+            sortie,
+            f"<b>{len(courbes)} série(s) retenue(s) pour l'analyse.</b>"
+            + (f"<br>Sans mesure dans cette fenêtre, donc non tracée(s) : "
+               f"{', '.join(vides)}." if vides else ""),
+            "ok",
+        )
+
+        with sortie:
+            display(pd.DataFrame(lignes).style.hide(axis="index"))
+
+        figure = plot_overlay(
+            courbes,
+            title="Séries retenues, sur la fenêtre choisie",
             figsize=(15, 5),
         )
 
         _afficher_figure(sortie, figure)
 
-        _message(
-            sortie,
-            f"{len(serie):,} mesures".replace(",", " ")
-            + f", du {serie.index.min():%Y-%m-%d} au {serie.index.max():%Y-%m-%d}.",
-            "ok",
-        )
-
     def surveiller_fenetre(_=None):
         """
-        Prévient si la fenêtre coupe le début de la série.
+        Prévient si la fenêtre coupe le début des mesures.
 
         Tronquer avant d'ajuster le GAM déplace le début de croissance
         détecté sur le premier jour de la fenêtre. Le panneau 7 le
         redétectera, mais autant le signaler ici.
         """
 
-        if session.dataset is None or debut.value is None:
+        premier, _dernier = session.etendue()
+
+        if premier is None or debut.value is None:
             avertissement.value = ""
             return
 
-        premier = session.dataset.data.index.min().date()
-
-        if debut.value > premier:
+        if debut.value > premier.date():
             avertissement.value = (
                 "<div style='color:#b45309;font-size:90%'>"
                 "La fenêtre commence après le début des mesures. "
@@ -826,27 +1460,24 @@ def panneau_capteur(session):
         else:
             avertissement.value = ""
 
-    def nouveau_fichier(_=None):
+    def nouvelles_series(_=None):
         """
-        Un nouveau fichier vient d'être chargé : on actualise la liste des
-        capteurs et on remet la fenêtre à l'étendue réelle des mesures, la
-        précédente ne correspondant plus au fichier.
+        La liste des séries a changé : on actualise le menu et on remet la
+        fenêtre à l'étendue réelle des mesures, la précédente pouvant ne plus
+        rien recouvrir.
         """
 
-        if session.dataset is None:
-            remplir()
-            return
+        premier, dernier = session.etendue()
 
-        index = session.dataset.data.index
-
-        debut.value = index.min().date()
-        fin.value = index.max().date()
+        if premier is not None:
+            debut.value = premier.date()
+            fin.value = dernier.date()
 
         remplir()
 
     actualiser.on_click(remplir)
     debut.observe(surveiller_fenetre, names="value")
-    session.ecouter_nouveau_fichier("capteurs", nouveau_fichier)
+    session.ecouter_series("capteurs", nouvelles_series)
 
     bouton.on_click(lambda _: _executer(
         bouton, statut, sortie, action, "Tracé…"
@@ -855,8 +1486,12 @@ def panneau_capteur(session):
     remplir()
 
     return _panneau(
-        "2. Capteur et période",
-        "Choisissez le capteur à étudier et la fenêtre de dates. "
+        "2. Séries à analyser et période",
+        "Choisissez les séries à étudier — maintenez Ctrl pour en prendre "
+        "plusieurs — et la fenêtre de dates, commune à toutes. "
+        "Ces séries sont celles que les panneaux suivants calculeront ; "
+        "chaque panneau de résultats permettra ensuite de n'en afficher "
+        "qu'une partie. "
         "Si la liste est vide, cliquez sur « Actualiser la liste ».",
         [capteur, widgets.HBox([debut, fin]), avertissement],
         [actualiser, bouton],
@@ -865,14 +1500,54 @@ def panneau_capteur(session):
     )
 
 
+# Ancien nom du panneau 2, conservé pour les notebooks non mis à jour.
+panneau_capteur = panneau_series
+
+
 # ---------------------------------------------------------------------------
 # 3. Nettoyage
 # ---------------------------------------------------------------------------
 
 def panneau_nettoyage(session):
     """
-    Détection et correction des sauts d'aiguille.
+    Détection et correction des sauts d'aiguille, série par série.
+
+    Le nettoyage ne porte que sur **une** série à la fois, et c'est délibéré :
+    un saut d'aiguille est un défaut mécanique d'un capteur, les seuils qui le
+    démasquent n'ont aucune raison de valoir pour le capteur voisin. Le menu
+    ci-dessous désigne la série travaillée ; les autres restent intactes.
     """
+
+    serie_a_nettoyer = _selecteur_serie(
+        session, "nettoyage", "Série à nettoyer :"
+    )
+
+    # Compte les séries déjà nettoyées : avec douze séries à traiter une par
+    # une, c'est la seule façon de savoir où l'on en est.
+    etat = widgets.HTML()
+
+    def _actualiser_etat(_=None):
+
+        total = len(session.series)
+
+        if not total:
+            etat.value = ""
+            return
+
+        faites = [s.cle for s in session.series.values() if s.nettoyee()]
+
+        etat.value = (
+            "<div style='font-size:90%;color:#555;margin:-4px 0 8px 0;"
+            "padding-left:6px;border-left:3px solid #ddd'>"
+            f"<b>{len(faites)} série(s) nettoyée(s) sur {total}.</b>"
+            + (f"<br>Déjà nettoyée(s) : {', '.join(faites)}." if faites
+               else "<br>Aucune série nettoyée pour l'instant.")
+            + "</div>"
+        )
+
+    session.ecouter_series("etat nettoyage", _actualiser_etat)
+
+    _actualiser_etat()
 
     seuil_transitoire = widgets.FloatSlider(
         value=30, min=1, max=200, step=1,
@@ -1070,12 +1745,12 @@ def panneau_nettoyage(session):
         apres = session.dataset.data[session.colonne]
 
         # Les étapes 4 à 7 ont été calculées sur la série d'avant nettoyage.
-        # Les garder en session ferait exporter des résultats qui ne
-        # correspondent plus aux données affichées.
-        session.indicateurs = None
-        session.ecophysio = None
-        session.ajustement = None
-        session.dates_croissance = None
+        # Les garder ferait exporter des résultats qui ne correspondent plus
+        # aux données affichées. Seule cette série est concernée : les autres
+        # n'ont pas bougé.
+        session.serie().reinitialiser_resultats()
+
+        _actualiser_etat()
 
         figure = session.dataset.plot_overlay(
             {
@@ -1085,7 +1760,7 @@ def panneau_nettoyage(session):
             start=session.date_debut,
             end=session.date_fin,
             ylabel="Variation",
-            title=f"{session.colonne} — effet du nettoyage",
+            title=f"{session.courante} — effet du nettoyage",
             figsize=(15, 5),
         )
 
@@ -1132,20 +1807,20 @@ def panneau_nettoyage(session):
 
     def action_annuler():
 
-        if not _verifier(session, sortie, "fichier"):
+        if not _verifier(session, sortie, "courante"):
             return
 
         session.dataset.reset()
 
-        session.indicateurs = None
-        session.ecophysio = None
-        session.ajustement = None
-        session.dates_croissance = None
+        session.serie().reinitialiser_resultats()
+
+        _actualiser_etat()
 
         _message(
             sortie,
-            "Série remise à son état initial. "
-            "Les étapes suivantes sont à relancer.",
+            f"<b>{session.courante}</b> remise à son état initial. "
+            "Les étapes suivantes sont à relancer pour cette série. "
+            "Les autres séries ne sont pas touchées.",
             "ok",
         )
 
@@ -1163,13 +1838,16 @@ def panneau_nettoyage(session):
 
     return _panneau(
         "3. Nettoyage",
-        "« Détecter » montre les sauts d'aiguille sans rien changer, avec les "
-        "seuils réglés ici. « Nettoyer » corrige exactement ces mêmes sauts. "
-        "« Annuler » revient aux données d'origine. "
+        "Une série à la fois : les sauts d'aiguille sont propres à chaque "
+        "capteur, et les seuils qui conviennent à l'un ne conviennent pas à "
+        "l'autre. "
+        "« Détecter » montre les sauts sans rien changer, avec les seuils "
+        "réglés ici. « Nettoyer » corrige exactement ces mêmes sauts. "
+        "« Annuler » revient aux données d'origine, pour cette série seule. "
         "Un saut doit franchir le seuil en un seul pas de temps : les seuils "
         "portent sur l'écart entre deux points successifs et dépendent donc "
         "du pas d'acquisition du fichier.",
-        [seuil_transitoire, seuil_permanent,
+        [serie_a_nettoyer, etat, seuil_transitoire, seuil_permanent,
          widgets.HBox([pas, zones_max])],
         [detecter, nettoyer, annuler],
         statut,
@@ -1493,6 +2171,8 @@ def panneau_indicateurs(session):
         style=_STYLE,
     )
 
+    affichage = _selecteur_affichage(session, "indicateurs journaliers")
+
     bouton_calcul = widgets.Button(
         description="Calculer et tracer",
         button_style="primary",
@@ -1502,37 +2182,66 @@ def panneau_indicateurs(session):
     statut = widgets.HTML("")
     sortie = widgets.Output()
 
-    def _statistiques(nom, avec_heures):
+    def _statistiques(serie, avec_heures):
         """
         Statistiques journalières sur des fenêtres de 24 h.
         """
 
-        resultat = session.dataset.compute_daily_values(
-            names=[nom],
+        resultat = serie.dataset.compute_daily_values(
+            names=[serie.colonne],
             shift=decalage.value,
             return_hours=avec_heures,
         )
 
-        return resultat[nom]
+        return resultat[serie.colonne]
 
-    def _cycle(nom):
+    def _cycle(serie):
         """
         Grandeurs du cycle journalier, indexées par date pour pouvoir être
         réunies avec les statistiques.
         """
 
         cycle = _ajouter_dephasage(
-            session.dataset.compute_daily_cycle_metrics(nom)
+            serie.dataset.compute_daily_cycle_metrics(serie.colonne)
         )
 
         return cycle.set_index(pd.to_datetime(cycle["date"]))
 
+    def _tableau_dune_serie(serie, voulues_stats, voulues_cycle):
+        """
+        Le tableau d'une série : statistiques et cycle réunis par la date.
+        """
+
+        morceaux = []
+
+        if voulues_stats:
+            # Les heures du minimum et du maximum demandent un parcours jour
+            # par jour : on ne les calcule que si elles sont demandées.
+            avec_heures = any(
+                v in _VARIABLES_AVEC_HEURES for v in voulues_stats
+            )
+
+            morceaux.append(_statistiques(serie, avec_heures)[voulues_stats])
+
+        if voulues_cycle:
+            morceaux.append(_cycle(serie)[voulues_cycle])
+
+        # axis=1 aligne sur les dates ; les deux sources partagent l'index
+        # journalier dès lors qu'on est sur le jour calendaire entier.
+        table = pd.concat(morceaux, axis=1)
+
+        # On rétablit l'ordre du menu, que la concaténation ne respecte pas.
+        table = table[[v for v in _VARIABLES_JOURNALIERES if v in table.columns]]
+
+        if session.date_debut is not None or session.date_fin is not None:
+            table = table.loc[session.date_debut:session.date_fin]
+
+        return table
+
     def action():
 
-        if not _verifier(session, sortie, "capteur"):
+        if not _verifier(session, sortie, "selection"):
             return
-
-        nom = session.colonne
 
         choisies = list(variables.value)
 
@@ -1575,63 +2284,100 @@ def panneau_indicateurs(session):
             )
             return
 
-        morceaux = []
+        # -- calcul, sur toutes les séries retenues ----------------------
+        retenues = session.series_selectionnees()
 
-        if voulues_stats:
-            # Les heures du minimum et du maximum demandent un parcours jour
-            # par jour : on ne les calcule que si elles sont demandées.
-            avec_heures = any(
-                v in _VARIABLES_AVEC_HEURES for v in voulues_stats
-            )
+        refus = []
+        recapitulatif = []
 
-            table_stats = _statistiques(nom, avec_heures)
-            morceaux.append(table_stats[voulues_stats])
+        for numero, serie in enumerate(retenues, start=1):
 
-        if voulues_cycle:
-            morceaux.append(_cycle(nom)[voulues_cycle])
+            _avancement(statut, numero, len(retenues), "Indicateurs journaliers")
 
-        if not morceaux:
+            try:
+                serie.indicateurs = _tableau_dune_serie(
+                    serie, voulues_stats, voulues_cycle
+                )
+
+            except Exception as erreur:
+                # Une série bancale ne doit pas emporter les autres : on la
+                # signale et on poursuit.
+                serie.indicateurs = None
+                refus.append(f"{serie.cle} : {type(erreur).__name__} : {erreur}")
+                continue
+
+            recapitulatif.append({
+                "Série": serie.cle,
+                "Jours": len(serie.indicateurs),
+                "Variables": len(serie.indicateurs.columns),
+                "Début": f"{serie.indicateurs.index.min():%Y-%m-%d}"
+                         if len(serie.indicateurs) else "—",
+                "Fin": f"{serie.indicateurs.index.max():%Y-%m-%d}"
+                       if len(serie.indicateurs) else "—",
+            })
+
+        if not recapitulatif:
             _message(
                 sortie,
-                "<b>Rien à calculer.</b><br>" + " ; ".join(ignorees) + ".",
-                "attention",
+                "<b>Aucune série n'a pu être calculée.</b><br>"
+                + "<br>".join(refus),
+                "erreur",
             )
             return
 
-        # axis=1 aligne sur les dates ; les deux sources partagent l'index
-        # journalier dès lors qu'on est sur le jour calendaire entier.
-        table = pd.concat(morceaux, axis=1)
-
-        # On rétablit l'ordre du menu, que la concaténation ne respecte pas.
-        table = table[[v for v in _VARIABLES_JOURNALIERES if v in table.columns]]
-
-        if session.date_debut is not None or session.date_fin is not None:
-            table = table.loc[session.date_debut:session.date_fin]
-
-        session.indicateurs = table
-
         _message(
             sortie,
-            f"<b>{len(table)} jours calculés, "
-            f"{len(table.columns)} variable(s).</b> "
+            f"<b>{len(recapitulatif)} série(s) calculée(s), "
+            f"{len(choisies)} variable(s).</b> "
             "Seules les variables choisies sont mises au tableau, tracées et "
             "exportées."
             + ("<br>À noter : " + " ; ".join(ignorees) + "."
-               if ignorees else ""),
+               if ignorees else "")
+            + ("<br><b>Non calculée(s) :</b><br>" + "<br>".join(refus)
+               if refus else ""),
             "ok",
         )
 
         with sortie:
-            display(table.head(10))
+            display(pd.DataFrame(recapitulatif).style.hide(axis="index"))
 
-        # Un graphique par grandeur : l'amplitude et le déphasage n'ont ni la
-        # même unité ni le même ordre de grandeur, les superposer rend les
-        # deux illisibles.
+        # -- tracé, sur les seules séries demandées à l'affichage --------
+        tables = {
+            serie.cle: serie.indicateurs
+            for serie in _series_a_afficher(session, affichage)
+            if serie.indicateurs is not None
+        }
+
+        if not tables:
+            _message(
+                sortie,
+                "Aucune série à afficher. Les résultats sont calculés et "
+                "exportables ; choisissez des séries dans « Séries à "
+                "afficher » pour les voir tracées.",
+                "attention",
+            )
+            return
+
+        with sortie:
+            display(widgets.HTML(
+                f"<b>Aperçu de {list(tables)[0]}</b>"
+            ))
+            display(list(tables.values())[0].head(10))
+
+        # Un graphique par grandeur, une courbe par série : l'amplitude et le
+        # déphasage n'ont ni la même unité ni le même ordre de grandeur, les
+        # superposer rendrait les deux illisibles.
+        colonnes = [
+            v for v in _VARIABLES_JOURNALIERES
+            if any(v in t.columns for t in tables.values())
+        ]
+
         _tracer_par_variable(
             sortie,
-            {nom: table},
-            list(table.columns),
-            titre_prefixe=nom,
+            tables,
+            colonnes,
+            titre_prefixe=(list(tables)[0] if len(tables) == 1
+                           else "Indicateurs journaliers"),
             etiquettes=_ETIQUETTES,
             start=_horodatage(debut_cycle.value),
             end=_horodatage(fin_cycle.value),
@@ -1643,14 +2389,16 @@ def panneau_indicateurs(session):
 
     return _panneau(
         "4. Indicateurs journaliers",
-        "Statistiques sur des fenêtres de 24 heures. "
+        "Statistiques sur des fenêtres de 24 heures, calculées pour toutes "
+        "les séries retenues au panneau 2. "
         "Choisissez les variables à calculer, en maintenant Ctrl pour en "
         "prendre plusieurs. Dépliez « Définition des variables » pour savoir "
         "comment chacune est calculée. "
-        "Un graphique par grandeur, et les deux dates ne servent qu'à "
-        "zoomer : laissez-les vides pour voir toute la période.",
+        "Un graphique par grandeur, une courbe par série affichée ; les deux "
+        "dates ne servent qu'à zoomer : laissez-les vides pour voir toute la "
+        "période.",
         [decalage, effet_decalage, variables, definitions,
-         widgets.HBox([debut_cycle, fin_cycle])],
+         affichage, widgets.HBox([debut_cycle, fin_cycle])],
         [bouton_calcul],
         statut,
         sortie,
@@ -1777,9 +2525,9 @@ def _tableau_des_indicateurs():
     )
 
 
-def _calculer_ecophysio(session, noms, jours_fenetre):
+def _calculer_ecophysio(serie_choisie, noms, jours_fenetre):
     """
-    Calcule les indicateurs écophysiologiques demandés.
+    Calcule les indicateurs écophysiologiques demandés, pour une série.
 
     Le calcul porte sur **toute** la série, pas sur la fenêtre d'analyse de
     l'étape 2 : GRO est un maximum cumulé depuis le début des mesures, et le
@@ -1793,7 +2541,7 @@ def _calculer_ecophysio(session, noms, jours_fenetre):
         liste en clair des indicateurs qui n'ont pas pu être calculés.
     """
 
-    serie = session.dataset.get_series(session.colonne)
+    serie = serie_choisie.dataset.get_series(serie_choisie.colonne)
 
     index = serie.data.index
 
@@ -1909,6 +2657,8 @@ def panneau_ecophysio(session):
     )
     definitions.set_title(0, "Définition des indicateurs et mode de calcul")
 
+    affichage = _selecteur_affichage(session, "ecophysiologie")
+
     bouton = widgets.Button(
         description="Calculer les indicateurs",
         button_style="primary",
@@ -1920,7 +2670,7 @@ def panneau_ecophysio(session):
 
     def action():
 
-        if not _verifier(session, sortie, "capteur"):
+        if not _verifier(session, sortie, "selection"):
             return
 
         choisis = list(indicateurs.value)
@@ -1935,11 +2685,46 @@ def panneau_ecophysio(session):
             )
             return
 
-        table, refus = _calculer_ecophysio(
-            session, choisis, jours_fenetre.value
-        )
+        # -- calcul, sur toutes les séries retenues ----------------------
+        retenues = session.series_selectionnees()
 
-        if not len(table.columns):
+        recapitulatif = []
+        refus = []
+
+        for numero, serie in enumerate(retenues, start=1):
+
+            _avancement(
+                statut, numero, len(retenues), "Indicateurs écophysiologiques"
+            )
+
+            try:
+                table, non_calcules = _calculer_ecophysio(
+                    serie, choisis, jours_fenetre.value
+                )
+
+            except Exception as erreur:
+                serie.ecophysio = None
+                refus.append(f"{serie.cle} : {type(erreur).__name__} : {erreur}")
+                continue
+
+            for raison in non_calcules:
+                refus.append(f"{serie.cle} : {raison}")
+
+            if not len(table.columns):
+                serie.ecophysio = None
+                continue
+
+            serie.ecophysio = table
+
+            recapitulatif.append({
+                "Série": serie.cle,
+                "Indicateurs": len(table.columns),
+                "Points": len(table),
+                "Points/jour": serie.dataset.points_per_day,
+                "Pas": f"{24 / serie.dataset.points_per_day:.2f} h",
+            })
+
+        if not recapitulatif:
             _message(
                 sortie,
                 "<b>Aucun indicateur n'a pu être calculé.</b><br>"
@@ -1948,30 +2733,51 @@ def panneau_ecophysio(session):
             )
             return
 
-        session.ecophysio = table
-
-        message = (
-            f"<b>{len(table.columns)} indicateur(s) calculé(s)</b> sur "
-            f"{len(table)} points, au pas de "
-            f"{24 / session.dataset.points_per_day:.2f} h "
-            f"({session.dataset.points_per_day} points par jour, déduits du "
-            "fichier)."
+        _message(
+            sortie,
+            f"<b>{len(recapitulatif)} série(s) calculée(s).</b> "
+            "Le pas de temps est déduit de chaque fichier."
+            + ("<br>Non calculé(s) : " + " ; ".join(refus) + "."
+               if refus else ""),
+            "ok",
         )
 
-        if refus:
-            message += "<br>Non calculé(s) : " + " ; ".join(refus) + "."
+        with sortie:
+            display(pd.DataFrame(recapitulatif).style.hide(axis="index"))
 
-        _message(sortie, message, "ok")
+        # -- tracé, sur les seules séries demandées à l'affichage --------
+        tables = {
+            serie.cle: serie.ecophysio
+            for serie in _series_a_afficher(session, affichage)
+            if serie.ecophysio is not None
+        }
+
+        if not tables:
+            _message(
+                sortie,
+                "Aucune série à afficher. Les résultats sont calculés et "
+                "exportables ; choisissez des séries dans « Séries à "
+                "afficher » pour les voir tracées.",
+                "attention",
+            )
+            return
 
         with sortie:
-            display(table.head(10))
+            display(widgets.HTML(f"<b>Aperçu de {list(tables)[0]}</b>"))
+            display(list(tables.values())[0].head(10))
+
+        colonnes = [
+            nom for nom in _INDICATEURS_ECOPHYSIO
+            if any(nom in t.columns for t in tables.values())
+        ]
 
         # Le tracé, lui, se limite à la fenêtre d'analyse de l'étape 2.
         _tracer_par_variable(
             sortie,
-            {session.colonne: table},
-            list(table.columns),
-            titre_prefixe=session.colonne,
+            tables,
+            colonnes,
+            titre_prefixe=(list(tables)[0] if len(tables) == 1
+                           else "Indicateurs écophysiologiques"),
             etiquettes=_ETIQUETTES,
             start=session.date_debut,
             end=session.date_fin,
@@ -1984,12 +2790,13 @@ def panneau_ecophysio(session):
     return _panneau(
         "5. Indicateurs écophysiologiques",
         "Indicateurs de croissance et de contrainte hydrique, d'après Feuer "
-        "et al. (2025). Dépliez « Définition des indicateurs » pour savoir "
+        "et al. (2025), calculés pour toutes les séries retenues au "
+        "panneau 2. Dépliez « Définition des indicateurs » pour savoir "
         "comment chacun est calculé et dans quelle unité. "
         "Le calcul porte sur toute la série, car GRO cumule depuis le premier "
         "jour de mesure ; seul l'affichage suit la fenêtre de dates de "
         "l'étape 2.",
-        [indicateurs, jours_fenetre, effet_fenetre, definitions],
+        [indicateurs, jours_fenetre, effet_fenetre, definitions, affichage],
         [bouton],
         statut,
         sortie,
@@ -2034,6 +2841,8 @@ def panneau_lissage(session):
         style=_STYLE,
     )
 
+    affichage = _selecteur_affichage(session, "lissage")
+
     actualiser = widgets.Button(
         description="Actualiser les années",
         icon="refresh",
@@ -2045,6 +2854,11 @@ def panneau_lissage(session):
         icon="bolt",
     )
 
+    retracer = widgets.Button(
+        description="Retracer sans recalculer",
+        icon="refresh",
+    )
+
     statut = widgets.HTML("")
     sortie = widgets.Output()
 
@@ -2054,107 +2868,216 @@ def panneau_lissage(session):
     auto_splines.observe(basculer, names="value")
 
     def remplir(_=None):
+        """
+        Années couvertes, toutes séries chargées confondues.
+        """
 
-        if session.dataset is None or session.colonne is None:
-            return
+        annees = set()
 
-        annees = session.annees()
+        for serie in session.series.values():
+            try:
+                annees.update(serie.annees(session.date_debut, session.date_fin))
+            except Exception:
+                # Une série vide sur la fenêtre n'a pas d'année à offrir ;
+                # ce n'est pas une raison pour priver les autres du menu.
+                continue
 
         annee.options = [("Toutes les années", None)] + [
-            (str(a), a) for a in annees
+            (str(a), a) for a in sorted(annees)
         ]
 
-    def action():
+    def _ajuster(serie):
+        """
+        Ajuste le modèle sur une série et range le résultat sur elle.
+        """
 
-        if not _verifier(session, sortie, "capteur"):
-            return
-
-        medianes = session.medianes_journalieres()
+        medianes = serie.medianes_journalieres(
+            session.date_debut, session.date_fin
+        )
 
         if len(medianes) < 10:
-            _message(
-                sortie,
-                f"Seulement {len(medianes)} jours disponibles, "
-                "c'est trop peu pour ajuster un modèle.",
-                "attention",
+            raise ValueError(
+                f"seulement {len(medianes)} jour(s) disponible(s), c'est trop "
+                "peu pour ajuster un modèle"
             )
-            return
 
-        session.serie_journaliere = medianes
+        serie.serie_journaliere = medianes
 
-        if normaliser.value:
-            serie = session.dataset.normalize_daily(medianes)
-        else:
-            serie = medianes
+        valeurs = (
+            serie.dataset.normalize_daily(medianes) if normaliser.value
+            else medianes
+        )
 
-        session.serie_normalisee = serie
-        session.normalisee = normaliser.value
+        serie.serie_normalisee = valeurs
+        serie.normalisee = normaliser.value
 
-        ajustement = session.dataset.evaluate_gcv_pygam2(
-            x=serie.index,
-            y=serie.values,
+        ajustement = serie.dataset.evaluate_gcv_pygam2(
+            x=valeurs.index,
+            y=valeurs.values,
             n_splines=None if auto_splines.value else n_splines.value,
             year=annee.value,
         )
 
-        session.ajustement = ajustement
+        serie.ajustement = ajustement
 
-        index = pd.DatetimeIndex(ajustement["x"])
-        lisse = ajustement["smoothed"]
+        serie.serie_ajustee = pd.Series(
+            ajustement["smoothed"],
+            index=pd.DatetimeIndex(ajustement["x"]),
+        )
 
-        session.serie_ajustee = pd.Series(lisse, index=index)
+    def _tracer(serie):
+        """
+        Une figure par série : les médianes et leur lissage.
 
-        figure = session.dataset.plot_overlay(
+        Superposer plusieurs séries ici ne dirait rien — ce qu'on regarde,
+        c'est l'écart entre la courbe brute et son lissage, et il faut les
+        deux courbes par série pour le voir.
+        """
+
+        index = serie.serie_ajustee.index
+
+        figure = plot_overlay(
             {
                 "Médianes journalières": (
-                    serie.loc[index], {"linewidth": 0.9, "alpha": 0.6}
+                    serie.serie_normalisee.loc[index],
+                    {"linewidth": 0.9, "alpha": 0.6},
                 ),
-                "Lissage GAM": (
-                    session.serie_ajustee, {"linewidth": 2}
-                ),
+                "Lissage GAM": (serie.serie_ajustee, {"linewidth": 2}),
             },
-            ylabel="Variation normalisée" if normaliser.value else "Variation",
-            title=f"{session.colonne} — lissage GAM",
+            ylabel="Variation normalisée" if serie.normalisee else "Variation",
+            title=f"{serie.cle} — lissage GAM",
             figsize=(15, 5),
         )
 
         _afficher_figure(sortie, figure)
 
-        qualite = pd.DataFrame({
-            "Indicateur": [
-                "Jours ajustés",
-                "Lambda retenu",
-                "GCV",
-                "Degrés de liberté effectifs",
-                "RMSE",
-            ],
-            "Valeur": [
-                str(len(index)),
-                f"{np.ravel(ajustement['lambda'])[0]:.4g}",
-                f"{ajustement['GCV']:.4g}",
-                f"{ajustement['EffectiveDF']:.2f}",
-                f"{ajustement['RMSE']:.4g}",
-            ],
-        })
+    def _afficher():
+        """
+        Trace les séries demandées, depuis les ajustements déjà calculés.
+        """
+
+        a_tracer = [
+            serie for serie in _series_a_afficher(session, affichage)
+            if serie.ajustement is not None
+        ]
+
+        if not a_tracer:
+            _message(
+                sortie,
+                "Aucune série ajustée à afficher. Choisissez des séries dans "
+                "« Séries à afficher », ou ajustez d'abord le modèle.",
+                "attention",
+            )
+            return
+
+        for serie in a_tracer:
+            _tracer(serie)
+
+    def _qualite(series):
+        """
+        Une ligne par série : de quoi comparer les ajustements d'un coup d'œil.
+        """
+
+        return pd.DataFrame([
+            {
+                "Série": serie.cle,
+                "Jours ajustés": len(serie.serie_ajustee),
+                "Lambda": f"{np.ravel(serie.ajustement['lambda'])[0]:.4g}",
+                "GCV": f"{serie.ajustement['GCV']:.4g}",
+                "Degrés de liberté": f"{serie.ajustement['EffectiveDF']:.2f}",
+                "RMSE": f"{serie.ajustement['RMSE']:.4g}",
+                "Normalisée": "oui" if serie.normalisee else "non",
+            }
+            for serie in series
+        ])
+
+    def action_ajuster():
+
+        if not _verifier(session, sortie, "selection"):
+            return
+
+        retenues = session.series_selectionnees()
+
+        if len(retenues) > 3:
+            _message(
+                sortie,
+                f"<b>{len(retenues)} séries à ajuster.</b> Comptez quelques "
+                "secondes chacune ; l'avancement s'affiche à droite du "
+                "bouton. Une fois les modèles ajustés, « Retracer sans "
+                "recalculer » change les séries montrées sans refaire ce "
+                "travail.",
+                "info",
+            )
+
+        faits = []
+        refus = []
+
+        for numero, serie in enumerate(retenues, start=1):
+
+            _avancement(statut, numero, len(retenues), "Lissage GAM")
+
+            try:
+                _ajuster(serie)
+                faits.append(serie)
+
+            except Exception as erreur:
+                serie.ajustement = None
+                refus.append(f"{serie.cle} : {erreur}")
+
+        if not faits:
+            _message(
+                sortie,
+                "<b>Aucun modèle n'a pu être ajusté.</b><br>"
+                + "<br>".join(refus),
+                "attention",
+            )
+            return
+
+        _message(
+            sortie,
+            f"<b>{len(faits)} modèle(s) ajusté(s).</b>"
+            + ("<br>Non ajusté(s) : " + " ; ".join(refus) + "."
+               if refus else ""),
+            "ok",
+        )
 
         with sortie:
-            display(qualite.style.hide(axis="index"))
+            display(_qualite(faits).style.hide(axis="index"))
+
+        _afficher()
+
+    def action_retracer():
+
+        if not _verifier(session, sortie, "lissage"):
+            return
+
+        _afficher()
 
     actualiser.on_click(remplir)
 
+    session.ecouter_series("annees lissage", remplir)
+
     bouton.on_click(lambda _: _executer(
-        bouton, statut, sortie, action, "Ajustement du modèle GAM…"
+        bouton, statut, sortie, action_ajuster, "Ajustement du modèle GAM…"
+    ))
+
+    retracer.on_click(lambda _: _executer(
+        retracer, statut, sortie, action_retracer, "Tracé…"
     ))
 
     remplir()
 
     return _panneau(
         "6. Lissage GAM",
-        "Le modèle est ajusté sur les médianes journalières. "
-        "Laissez la normalisation cochée si vous voulez les dates de croissance.",
+        "Le modèle est ajusté sur les médianes journalières de chaque série "
+        "retenue au panneau 2. C'est l'étape la plus lente : quelques "
+        "secondes par série. « Retracer sans recalculer » permet ensuite de "
+        "changer les séries montrées sans repayer ce calcul. "
+        "Laissez la normalisation cochée si vous voulez les dates de "
+        "croissance.",
         [auto_splines, n_splines, normaliser,
-         widgets.HBox([annee, actualiser])],
-        [bouton],
+         widgets.HBox([annee, actualiser]), affichage],
+        [bouton, retracer],
         statut,
         sortie,
     )
@@ -2223,10 +3146,17 @@ def panneau_croissance(session):
         style=_STYLE,
     )
 
+    affichage = _selecteur_affichage(session, "croissance")
+
     bouton = widgets.Button(
         description="Calculer les dates",
         button_style="primary",
         icon="calendar",
+    )
+
+    retracer = widgets.Button(
+        description="Retracer sans recalculer",
+        icon="refresh",
     )
 
     statut = widgets.HTML("")
@@ -2238,43 +3168,40 @@ def panneau_croissance(session):
 
     manuel.observe(basculer, names="value")
 
-    def action():
+    def _en_date(an, jour):
+        """
+        Le jour de l'année, en date lisible.
+        """
 
-        if not _verifier(session, sortie, "lissage"):
-            return
+        if jour is None:
+            return "non détecté"
 
-        ajustement = session.ajustement
+        return (
+            pd.Timestamp(f"{an}-01-01") + pd.Timedelta(days=int(jour) - 1)
+        ).strftime("%Y-%m-%d")
+
+    def _dates_dune_serie(serie):
+        """
+        Dates de début et de fin de croissance d'une série, depuis son
+        ajustement GAM. Range le résultat sur la série.
+        """
+
+        ajustement = serie.ajustement
 
         index = pd.DatetimeIndex(ajustement["x"])
         lisse = ajustement["smoothed"]
 
-        serie = pd.Series(lisse, index=index)
-
-        taux = pd.Series(np.gradient(lisse), index=index)
-
-        # -- courbe du taux de croissance -------------------------------
-        figure = session.dataset.plot_rate_curve(
-            taux,
-            ylabel="Taux de croissance par jour",
-            title=f"{session.colonne} — dérivée du lissage GAM",
-        )
-
-        figure.axes[0].axhline(0, color="grey", linewidth=0.8)
-
-        _afficher_figure(sortie, figure)
+        valeurs = pd.Series(lisse, index=index)
 
         annees = sorted(index.year.unique())
 
-        # -- dates -------------------------------------------------------
         if manuel.value:
 
             if debut_manuel.value is None or fin_manuel.value is None:
-                _message(
-                    sortie,
-                    "Saisie manuelle cochée : renseignez les deux dates.",
-                    "attention",
+                raise ValueError(
+                    "saisie manuelle cochée, mais les deux dates ne sont pas "
+                    "renseignées"
                 )
-                return
 
             an = pd.Timestamp(debut_manuel.value).year
 
@@ -2285,17 +3212,8 @@ def panneau_croissance(session):
 
         else:
 
-            if not session.normalisee:
-                _message(
-                    sortie,
-                    "Le lissage n'a pas été normalisé. Le seuil de fin "
-                    "compare la courbe à une fraction de 1, il n'a donc "
-                    "pas de sens ici. Recochez la normalisation au panneau 6.",
-                    "attention",
-                )
-
-            dates = session.dataset.get_growth_start_stop_pygam(
-                daily_data=serie,
+            dates = serie.dataset.get_growth_start_stop_pygam(
+                daily_data=valeurs,
                 y_pred=lisse,
                 years=annees,
                 start_threshold=seuil_debut.value,
@@ -2304,52 +3222,81 @@ def panneau_croissance(session):
                 edge_margin_days=marge.value,
             )
 
-        session.dates_croissance = dates
+        serie.dates_croissance = dates
 
-        resume = session.dataset.growth_rate_summary_pygam(
-            daily_data=serie,
+        serie.resume_croissance = serie.dataset.growth_rate_summary_pygam(
+            daily_data=valeurs,
             y_pred=lisse,
             years=annees,
         )
 
-        session.resume_croissance = resume
+    def _signaler_bord(serie):
+        """
+        Prévient quand le début détecté tombe sur le premier jour analysé.
 
-        # -- tableau lisible ---------------------------------------------
-        lignes = []
+        Dans ce cas la valeur n'est pas une détection : c'est le bord de la
+        fenêtre. Le cas se produit dès que la série a été tronquée après le
+        vrai départ de croissance.
+        """
 
-        for an, bornes in dates.items():
+        premier_jour = pd.DatetimeIndex(serie.ajustement["x"]).min()
 
-            def en_date(jour):
-                if jour is None:
-                    return "non détecté"
-                return (
-                    pd.Timestamp(f"{an}-01-01")
-                    + pd.Timedelta(days=int(jour) - 1)
-                ).strftime("%Y-%m-%d")
+        for an, bornes in serie.dates_croissance.items():
 
-            lignes.append({
-                "Année": an,
-                "Début": en_date(bornes["start"]),
-                "Jour de début": bornes["start"],
-                "Fin": en_date(bornes["stop"]),
-                "Jour de fin": bornes["stop"],
-            })
+            if bornes["start"] is None:
+                continue
 
-        table = pd.DataFrame(lignes)
+            date_debut = (
+                pd.Timestamp(f"{an}-01-01")
+                + pd.Timedelta(days=int(bornes["start"]) - 1)
+            )
 
-        with sortie:
-            display(table.style.hide(axis="index"))
-            display(resume.style.hide(axis="index"))
+            if (date_debut - premier_jour).days > 1:
+                continue
+
+            _message(
+                sortie,
+                f"<b>Attention, {serie.cle}.</b> Le début de croissance "
+                f"détecté pour {an} tombe sur le premier jour analysé "
+                f"({date_debut:%Y-%m-%d}). Ce n'est pas une détection, c'est "
+                "le bord de la fenêtre : la croissance avait déjà commencé "
+                "avant. Élargissez la fenêtre au panneau 2 plutôt que "
+                "d'augmenter la marge de bord, qui ne ferait que décaler "
+                "la réponse d'autant.",
+                "attention",
+            )
+
+    def _tracer(serie):
+        """
+        Les deux figures d'une série : la dérivée, puis le lissage marqué des
+        dates détectées.
+        """
+
+        index = pd.DatetimeIndex(serie.ajustement["x"])
+        lisse = serie.ajustement["smoothed"]
+
+        valeurs = pd.Series(lisse, index=index)
+
+        # -- courbe du taux de croissance -------------------------------
+        figure = serie.dataset.plot_rate_curve(
+            pd.Series(np.gradient(lisse), index=index),
+            ylabel="Taux de croissance par jour",
+            title=f"{serie.cle} — dérivée du lissage GAM",
+        )
+
+        figure.axes[0].axhline(0, color="grey", linewidth=0.8)
+
+        _afficher_figure(sortie, figure)
 
         # -- graphe de synthèse ------------------------------------------
         figure, axe = plt.subplots(figsize=(15, 5))
 
-        axe.plot(serie.index, serie.values, linewidth=1.4,
+        axe.plot(valeurs.index, valeurs.values, linewidth=1.4,
                  label="Lissage GAM")
 
         premier = True
 
-        for an, bornes in dates.items():
+        for an, bornes in serie.dates_croissance.items():
 
             if bornes["start"] is not None:
                 axe.axvline(
@@ -2370,64 +3317,148 @@ def panneau_croissance(session):
             premier = False
 
         axe.set_xlabel("Date")
-        axe.set_ylabel("Variation normalisée" if session.normalisee else "Variation")
-        axe.set_title(f"{session.colonne} — dates de croissance")
+        axe.set_ylabel(
+            "Variation normalisée" if serie.normalisee else "Variation"
+        )
+        axe.set_title(f"{serie.cle} — dates de croissance")
         axe.legend()
         axe.grid(True, alpha=0.3)
         figure.tight_layout()
 
         _afficher_figure(sortie, figure)
 
-        # -- garde-fou sur l'artefact de bord ----------------------------
-        _signaler_bord(sortie, dates, index, resume)
+        _signaler_bord(serie)
 
-    def _signaler_bord(sortie, dates, index, resume):
+    def _afficher():
         """
-        Prévient quand le début détecté tombe sur le premier jour analysé.
-
-        Dans ce cas la valeur n'est pas une détection : c'est le bord de la
-        fenêtre. Le cas se produit dès que la série a été tronquée après le
-        vrai départ de croissance.
+        Trace les séries demandées, depuis les dates déjà calculées.
         """
 
-        premier_jour = index.min()
+        a_tracer = [
+            serie for serie in _series_a_afficher(session, affichage)
+            if serie.dates_croissance is not None
+        ]
 
-        for an, bornes in dates.items():
-
-            if bornes["start"] is None:
-                continue
-
-            date_debut = (
-                pd.Timestamp(f"{an}-01-01")
-                + pd.Timedelta(days=int(bornes["start"]) - 1)
-            )
-
-            if (date_debut - premier_jour).days > 1:
-                continue
-
+        if not a_tracer:
             _message(
                 sortie,
-                "<b>Attention.</b> Le début de croissance détecté pour "
-                f"{an} tombe sur le premier jour analysé "
-                f"({date_debut:%Y-%m-%d}). Ce n'est pas une détection, c'est "
-                "le bord de la fenêtre : la croissance avait déjà commencé "
-                "avant. Élargissez la fenêtre au panneau 2 plutôt que "
-                "d'augmenter la marge de bord, qui ne ferait que décaler "
-                "la réponse d'autant.",
+                "Aucune série à afficher. Choisissez des séries dans "
+                "« Séries à afficher », ou calculez d'abord les dates.",
+                "attention",
+            )
+            return
+
+        for serie in a_tracer:
+            _tracer(serie)
+
+    def action_calculer():
+
+        if not _verifier(session, sortie, "lissage"):
+            return
+
+        retenues = [
+            serie for serie in session.series_selectionnees()
+            if serie.ajustement is not None
+        ]
+
+        # Le seuil de fin compare la courbe à une fraction de 1 : cela n'a de
+        # sens que sur une série divisée par son maximum.
+        non_normalisees = [s.cle for s in retenues if not s.normalisee]
+
+        if non_normalisees and not manuel.value:
+            _message(
+                sortie,
+                "Le lissage n'a pas été normalisé pour "
+                f"{', '.join(non_normalisees)}. Le seuil de fin compare la "
+                "courbe à une fraction de 1, il n'a donc pas de sens ici. "
+                "Recochez la normalisation au panneau 6.",
                 "attention",
             )
 
+        lignes = []
+        refus = []
+
+        for numero, serie in enumerate(retenues, start=1):
+
+            _avancement(statut, numero, len(retenues), "Dates de croissance")
+
+            try:
+                _dates_dune_serie(serie)
+
+            except Exception as erreur:
+                serie.dates_croissance = None
+                refus.append(f"{serie.cle} : {erreur}")
+                continue
+
+            for an, bornes in serie.dates_croissance.items():
+                lignes.append({
+                    "Série": serie.cle,
+                    "Année": an,
+                    "Début": _en_date(an, bornes["start"]),
+                    "Jour de début": bornes["start"],
+                    "Fin": _en_date(an, bornes["stop"]),
+                    "Jour de fin": bornes["stop"],
+                })
+
+        if not lignes:
+            _message(
+                sortie,
+                "<b>Aucune date n'a pu être calculée.</b><br>"
+                + "<br>".join(refus),
+                "attention",
+            )
+            return
+
+        _message(
+            sortie,
+            f"<b>Dates calculées pour {len(set(l['Série'] for l in lignes))} "
+            "série(s).</b>"
+            + ("<br>Non calculée(s) : " + " ; ".join(refus) + "."
+               if refus else ""),
+            "ok",
+        )
+
+        # Un seul tableau, série par série et année par année : c'est le
+        # résultat que l'équipe compare entre arbres.
+        with sortie:
+            display(pd.DataFrame(lignes).style.hide(axis="index"))
+
+            for serie in retenues:
+                if serie.resume_croissance is not None:
+                    display(widgets.HTML(
+                        f"<b>{serie.cle}</b> — taux de croissance"
+                    ))
+                    display(serie.resume_croissance.style.hide(axis="index"))
+
+        _afficher()
+
+    def action_retracer():
+
+        if not _verifier(session, sortie, "lissage"):
+            return
+
+        _afficher()
+
     bouton.on_click(lambda _: _executer(
-        bouton, statut, sortie, action, "Calcul des dates…"
+        bouton, statut, sortie, action_calculer, "Calcul des dates…"
+    ))
+
+    retracer.on_click(lambda _: _executer(
+        retracer, statut, sortie, action_retracer, "Tracé…"
     ))
 
     return _panneau(
         "7. Taux de croissance et dates",
         "La dérivée du lissage donne le taux de croissance. "
-        "Les seuils déterminent le début et la fin de la saison.",
+        "Les seuils déterminent le début et la fin de la saison. "
+        "Le calcul porte sur toutes les séries ajustées au panneau 6 ; les "
+        "dates sont réunies dans un seul tableau, une ligne par série et par "
+        "année. "
+        "La saisie manuelle, si elle est cochée, s'applique à toutes les "
+        "séries retenues.",
         [seuil_debut, seuil_fin, jour_min, marge,
-         manuel, widgets.HBox([debut_manuel, fin_manuel])],
-        [bouton],
+         manuel, widgets.HBox([debut_manuel, fin_manuel]), affichage],
+        [bouton, retracer],
         statut,
         sortie,
     )
@@ -2476,70 +3507,48 @@ def panneau_export(session):
     statut = widgets.HTML("")
     sortie = widgets.Output()
 
-    def action():
+    def _exporter_une_serie(serie, cible):
+        """
+        Écrit les fichiers demandés pour une série, et dit ce qui manquait.
 
-        if not _verifier(session, sortie, "fichier"):
-            return
+        Returns
+        -------
+        (list of Path, list of str)
+            Les fichiers écrits, et les raisons des exports non faits.
+        """
 
-        cible = Path(dossier.value).expanduser()
-        cible.mkdir(parents=True, exist_ok=True)
-
-        base = Path(session.chemin).stem
-        colonne = (session.colonne or "serie").replace("/", "_")
+        base = Path(serie.chemin).stem
+        colonne = serie.colonne.replace("/", "_")
 
         ecrits = []
+        manques = []
 
         if serie_nettoyee.value:
-            # Seule la série du capteur sélectionné est exportée : c'est elle,
-            # et elle seule, qui a reçu le nettoyage des sauts. Le nom du
-            # fichier suit le modèle des autres exports (base + capteur).
-            if session.colonne is None:
-                _message(
-                    sortie,
-                    "Aucun capteur sélectionné : la série nettoyée n'a pas "
-                    "été exportée. Choisissez un capteur dans le panneau "
-                    "« Capteur et période ».",
-                    "attention",
-                )
-            else:
-                chemin = cible / f"{base}_{colonne}_serie_nettoyee.csv"
-                session.dataset.data[[session.colonne]].to_csv(
-                    chemin, sep=";"
-                )
-                ecrits.append(chemin)
+            # Chaque série est exportée seule, sous son propre nom : c'est
+            # elle, et elle seule, qui a reçu son nettoyage.
+            chemin = cible / f"{base}_{colonne}_serie_nettoyee.csv"
+            serie.dataset.data[[serie.colonne]].to_csv(chemin, sep=";")
+            ecrits.append(chemin)
 
         if indicateurs.value:
-            if session.indicateurs is None:
-                _message(
-                    sortie,
-                    "Indicateurs journaliers non calculés, panneau 4 ignoré.",
-                    "attention",
-                )
+            if serie.indicateurs is None:
+                manques.append("indicateurs journaliers non calculés")
             else:
                 chemin = cible / f"{base}_{colonne}_indicateurs_journaliers.csv"
-                session.indicateurs.to_csv(chemin, sep=";")
+                serie.indicateurs.to_csv(chemin, sep=";")
                 ecrits.append(chemin)
 
         if ecophysio.value:
-            if session.ecophysio is None:
-                _message(
-                    sortie,
-                    "Indicateurs écophysiologiques non calculés, "
-                    "panneau 5 ignoré.",
-                    "attention",
-                )
+            if serie.ecophysio is None:
+                manques.append("indicateurs écophysiologiques non calculés")
             else:
                 chemin = cible / f"{base}_{colonne}_ecophysiologie.csv"
-                session.ecophysio.to_csv(chemin, sep=";")
+                serie.ecophysio.to_csv(chemin, sep=";")
                 ecrits.append(chemin)
 
         if dates.value:
-            if session.dates_croissance is None:
-                _message(
-                    sortie,
-                    "Dates de croissance non calculées, panneau 7 ignoré.",
-                    "attention",
-                )
+            if serie.dates_croissance is None:
+                manques.append("dates de croissance non calculées")
             else:
                 # multiyear=True attend un dictionnaire imbriqué par capteur,
                 # dict[annee][capteur]. La branche GAM produit dict[annee],
@@ -2547,20 +3556,48 @@ def panneau_export(session):
                 # de la première colonne (renommée « year »). Le nom du
                 # fichier suit le modèle des autres exports (base + capteur).
                 nom = f"{base}_{colonne}_growth_onset_cessation.csv"
-                session.dataset.export_growth_dates(
-                    session.dates_croissance,
+                serie.dataset.export_growth_dates(
+                    serie.dates_croissance,
                     str(cible),
                     multiyear=False,
                     file_name=nom,
                 )
                 ecrits.append(cible / nom)
 
-                # if session.resume_croissance is not None:
+                # if serie.resume_croissance is not None:
                 #     chemin = cible / f"{base}_{colonne}_taux_maximal.csv"
-                #     session.resume_croissance.to_csv(
+                #     serie.resume_croissance.to_csv(
                 #         chemin, sep=";", index=False
                 #     )
                 #     ecrits.append(chemin)
+
+        return ecrits, manques
+
+    def action():
+
+        if not _verifier(session, sortie, "selection"):
+            return
+
+        cible = Path(dossier.value).expanduser()
+        cible.mkdir(parents=True, exist_ok=True)
+
+        ecrits = []
+        manques = []
+
+        for serie in session.series_selectionnees():
+
+            fichiers, raisons = _exporter_une_serie(serie, cible)
+
+            ecrits.extend(fichiers)
+
+            manques.extend(f"{serie.cle} : {raison}" for raison in raisons)
+
+        if manques:
+            _message(
+                sortie,
+                "<b>Non exporté :</b><br>" + "<br>".join(manques),
+                "attention",
+            )
 
         if not ecrits:
             _message(sortie, "Rien à exporter.", "attention")
@@ -2568,7 +3605,7 @@ def panneau_export(session):
 
         _message(
             sortie,
-            "<b>Export terminé.</b><br>"
+            f"<b>Export terminé : {len(ecrits)} fichier(s).</b><br>"
             + "<br>".join(str(c) for c in ecrits),
             "ok",
         )
@@ -2579,7 +3616,9 @@ def panneau_export(session):
 
     return _panneau(
         "8. Export",
-        "Les fichiers sont écrits au format CSV, séparateur point-virgule.",
+        "Les fichiers sont écrits au format CSV, séparateur point-virgule, "
+        "<b>un jeu de fichiers par série retenue</b> au panneau 2. Le nom de "
+        "chaque fichier porte celui du fichier d'origine et celui du capteur.",
         [dossier, serie_nettoyee, indicateurs, ecophysio, dates],
         [bouton],
         statut,

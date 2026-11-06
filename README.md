@@ -9,14 +9,21 @@ puis détection des dates de début et de fin de saison de croissance.
 L'outil s'utilise depuis un notebook Jupyter **sans écrire une ligne de
 code** : huit panneaux de réglages et de boutons, à suivre dans l'ordre.
 
-1. Fichier de mesures
-2. Capteur et période d'analyse
-3. Nettoyage des sauts d'aiguille
+1. Fichiers de mesures et séries à charger
+2. Séries à analyser et période
+3. Nettoyage des sauts d'aiguille, série par série
 4. Indicateurs journaliers
 5. Indicateurs écophysiologiques (GRO, TWD, TREX, Ω, vitesse)
 6. Lissage par modèle GAM
 7. Taux de croissance et dates de début et de fin de croissance
 8. Export des résultats en CSV
+
+Plusieurs séries peuvent être étudiées ensemble, prises dans un même fichier
+ou dans plusieurs. Elles sont nettoyées une par une — les sauts d'aiguille
+sont propres à chaque capteur — puis analysées en bloc et superposées sur les
+mêmes graphiques. Seules les séries demandées sont chargées en mémoire : les
+fichiers sont d'abord inspectés, ce qui en donne la liste des capteurs sans
+les ouvrir.
 
 Les indicateurs écophysiologiques reprennent l'implémentation de référence de
 Feuer et al. (2025), *Tree Growth, Contraction, and Recovery*, « Plant, Cell &
