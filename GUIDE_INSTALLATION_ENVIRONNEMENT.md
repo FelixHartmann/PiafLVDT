@@ -111,6 +111,41 @@ python -m ipykernel install --user --name dendro --display-name "Python (dendro)
 l'environnement conda. `ipympl` y est, mais l'installer par pip au même moment
 évite un conflit de résolution.
 
+## 7. Travailler à plusieurs : le dépôt git
+
+Le projet est suivi par git, ce qui remplace l'échange d'archives `.zip` :
+l'historique est conservé et les modifications de chacun se fusionnent.
+
+**Avant de commiter `Analyse_dendrometrique.ipynb`, vider ses sorties.**
+Dans JupyterLab : menu *Kernel*, puis *Restart Kernel and Clear All Outputs*,
+puis sauvegarder.
+
+Deux raisons, et la seconde est la vraie :
+
+1. Les seules sorties de ce notebook sont des vues de widgets. Une vue de
+   widget sauvegardée ne réaffiche rien sans noyau vivant : elle ne vaut donc
+   rien dans le dépôt. On ne perd aucune information en la vidant.
+2. Les sorties changent à chaque exécution, ne serait-ce que par les
+   identifiants internes des widgets. Sans ce nettoyage, chaque exécution
+   produit un écart à commiter, et surtout : si deux personnes modifient le
+   notebook, git ne sait pas fusionner son JSON et le conflit se règle à la
+   main. C'est le principal piège des notebooks en gestion de version.
+
+**Exception : `analyse_placette_d_troncais.ipynb` garde ses sorties.** C'est
+un notebook de démonstration, et ses graphiques sont précisément ce qu'il a à
+montrer. Ne pas le vider.
+
+Pour vérifier ce qu'on est en train de commiter, avant de le faire :
+
+```bash
+git status --short
+git diff --stat
+```
+
+Si un `.ipynb` apparaît alors qu'on n'a pas voulu le modifier, c'est qu'il a
+simplement été ré-exécuté : vider ses sorties, ou laisser la modification de
+côté avec `git restore` plutôt que de l'embarquer.
+
 ## Remarque importante
 
 Les fichiers Python du projet (`DendroDataset.py`, `dendro_ui.py`,

@@ -419,6 +419,14 @@ repères (un dict), pas un seuil.
 
 ## Notebooks
 
+Le projet est suivi par git. **Vider les sorties de
+`Analyse_dendrometrique.ipynb` avant de le commiter** (choix de l'équipe,
+sans filtre automatique : voir la section 7 du guide d'installation). Ses
+sorties ne sont que des vues de widgets, mortes sans noyau, et elles changent
+à chaque exécution — ce que git ne sait pas fusionner.
+`analyse_placette_d_troncais.ipynb` garde les siennes : ses graphiques sont
+son contenu.
+
 - `Analyse_dendrometrique.ipynb` — **le notebook d'équipe**, celui à maintenir.
 - `analyse_placette_d_troncais.ipynb` — démonstration pas à pas du pipeline
   pyGAM sur la placette D ; utile pour comprendre l'enchaînement réel.
