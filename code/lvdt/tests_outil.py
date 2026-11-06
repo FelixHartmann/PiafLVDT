@@ -201,6 +201,70 @@ def test_pas_de_temps():
     )
 
 
+def test_pas_de_temps_panneau():
+    """
+    Le panneau 1 doit laisser déduire le pas de temps, et non imposer 96.
+
+    Le curseur « Points par jour » valait 96 et était toujours transmis à
+    `DendroDataset`, ce qui court-circuitait la déduction. Sur un fichier au
+    pas de 30 minutes, les vitesses de croissance sortaient deux fois trop
+    grandes. 0 veut maintenant dire « déduire du fichier ».
+    """
+
+    print("\nPas de temps déduit par le panneau 1")
+
+    import ipywidgets as widgets
+
+    DEMI_HEURE = RACINE / "data" / "450_O70_CH_2024_et_2025.xlsx"
+
+    if not DEMI_HEURE.exists():
+        verifier(
+            "fichier au pas de 30 min disponible",
+            False,
+            f"{DEMI_HEURE} absent",
+        )
+        return
+
+    session = ui.demarrer()
+
+    panneau = ui.panneau_fichier(session)
+
+    chemin = [c for c in descendre(panneau, widgets.Text)
+              if "chemin" in c.description.lower()][0]
+
+    points = descendre(panneau, widgets.IntText)[0]
+
+    verifier(
+        "le réglage par défaut est « déduire du fichier »",
+        points.value == 0,
+        f"« Points par jour » à {points.value}",
+    )
+
+    chemin.value = str(DEMI_HEURE)
+
+    cliquer(bouton(panneau, "Charger"))
+
+    verifier(
+        "le pas de 30 min est reconnu par le panneau",
+        session.dataset is not None
+        and session.dataset.points_per_day == 48,
+        f"{session.dataset.points_per_day} points/jour"
+        if session.dataset is not None else "aucun fichier chargé",
+    )
+
+    # Une valeur positive doit encore pouvoir forcer le pas de temps, pour un
+    # fichier dont l'index serait trop irrégulier.
+    points.value = 96
+
+    cliquer(bouton(panneau, "Charger"))
+
+    verifier(
+        "une valeur positive force toujours le pas",
+        session.dataset.points_per_day == 96,
+        f"{session.dataset.points_per_day} points/jour",
+    )
+
+
 def test_actualisation_capteurs():
     """
     Charger un nouveau fichier doit actualiser la liste des capteurs du
@@ -244,6 +308,16 @@ def test_actualisation_capteurs():
         str(capteur.options),
     )
 
+    # Remplir la liste ne suffit pas : ipywidgets 8.1 ne force plus de
+    # sélection quand les options changent, et un menu construit vide reste
+    # donc sans valeur. Le premier bouton cliqué répondait « Aucun capteur
+    # sélectionné » alors que le navigateur montrait le premier capteur.
+    verifier(
+        "un capteur est sélectionné d'office",
+        capteur.value == list(session.dataset.data.columns)[0],
+        repr(capteur.value),
+    )
+
     verifier(
         "la fenêtre prend l'étendue du fichier",
         debut.value == session.dataset.data.index.min().date()
@@ -276,6 +350,12 @@ def test_actualisation_capteurs():
         "le second fichier remplace la liste",
         list(capteur.options) == ["CAP_A", "CAP_B"],
         str(capteur.options),
+    )
+
+    verifier(
+        "et sélectionne son premier capteur",
+        capteur.value == "CAP_A",
+        repr(capteur.value),
     )
 
     verifier(
@@ -325,6 +405,46 @@ def test_accord_detection_nettoyage():
             f"seuil {seuil} : détection et correction d'accord",
             (detectes > 0) == (corriges > 0),
             f"{detectes} zone(s) détectée(s), {corriges} correction(s)",
+        )
+
+    # La présence ne suffit pas : il faut le même nombre de sauts des deux
+    # côtés. La branche « étalement » gardait un seuil par défaut de 35 dans
+    # `detect_permanent_shifts_only`, donc restait active côté détection
+    # seulement. Sur RMT1 au seuil 50, « Détecter » annonçait 6 sauts que
+    # « Nettoyer » laissait tous intacts.
+    for colonne, seuil in (("RMT1", 50), ("NLAGF2", 40), ("NLAGF3", 36)):
+
+        session = charger(colonne)
+
+        zones = session.dataset.detect_needle_shifts(
+            names=[colonne],
+            transient_kwargs={"min_shift": seuil},
+            permanent_kwargs={"min_one_step_shift": seuil},
+        )
+
+        # Les zones proches sont fusionnées : on recompte les événements
+        # qu'elles réunissent, pour les comparer aux corrections.
+        detectes = sum(
+            1 + len(z.get("events", [])) for z in zones.get(colonne, [])
+        )
+
+        session = charger(colonne)
+
+        with silence():
+            _, rapport = session.dataset.clean(
+                columns=[colonne],
+                transient_threshold=seuil,
+                permanent_threshold=seuil,
+                report=True,
+            )
+
+        corriges = (len(rapport["transient"].get(colonne, {}))
+                    + len(rapport["permanent"].get(colonne, {})))
+
+        verifier(
+            f"{colonne}, seuil {seuil} : autant de sauts annoncés que corrigés",
+            detectes == corriges,
+            f"{detectes} annoncé(s), {corriges} corrigé(s)",
         )
 
 
@@ -1294,6 +1414,7 @@ def principal():
 
     for test in (
         test_pas_de_temps,
+        test_pas_de_temps_panneau,
         test_actualisation_capteurs,
         test_accord_detection_nettoyage,
         test_seuil_permanent_operant,

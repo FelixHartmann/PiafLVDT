@@ -567,11 +567,32 @@ def panneau_fichier(session):
         style=_STYLE,
     )
 
+    # 0 signifie « déduire du fichier », et c'est le défaut.
+    #
+    # La valeur fixe de 96 qui était ici était toujours transmise à
+    # `DendroDataset`, ce qui court-circuitait la déduction faite par
+    # `__init__` à partir du pas de temps réel. Sur
+    # data/450_O70_CH_2024_et_2025.xlsx, au pas de 30 minutes, les vitesses
+    # de croissance sortaient deux fois trop grandes — et le panneau 5
+    # annonçait pourtant « 96 points par jour, déduits du fichier ».
+    #
+    # Un nombre positif force la valeur, pour un fichier dont le pas de temps
+    # serait trop irrégulier pour être déduit.
     points = widgets.IntText(
-        value=96,
+        value=0,
         description="Points par jour :",
         layout=_LARGEUR_COURTE,
         style=_STYLE,
+    )
+
+    note_points = widgets.HTML(
+        "<div style='font-size:90%;color:#555;margin:-4px 0 8px 0;"
+        "padding-left:6px;border-left:3px solid #ddd'>"
+        "« Points par jour » à 0 : le pas de temps est déduit du fichier, "
+        "ce qui est le bon réglage dans presque tous les cas. Ce nombre met "
+        "les vitesses de croissance à l'échelle du jour : une valeur fausse "
+        "les décale d'autant, sans message d'erreur."
+        "</div>"
     )
 
     bouton = widgets.Button(
@@ -605,7 +626,8 @@ def panneau_fichier(session):
             brut.raw_data,
             units=unites.value,
             metric=grandeur.value,
-            points_per_day=points.value,
+            # 0 laisse `DendroDataset.__init__` déduire le pas du fichier.
+            points_per_day=points.value if points.value > 0 else None,
         )
 
         session.chemin = chemin
@@ -655,7 +677,8 @@ def panneau_fichier(session):
     return _panneau(
         "1. Fichier",
         "Choisissez le fichier de mesures, puis cliquez sur « Charger ».",
-        [liste, autre, widgets.HBox([unites, grandeur, points])],
+        [liste, autre, widgets.HBox([unites, grandeur, points]),
+         note_points],
         [bouton],
         statut,
         sortie,
@@ -715,6 +738,19 @@ def panneau_capteur(session):
         colonnes = list(session.dataset.data.columns)
 
         capteur.options = colonnes
+
+        # Sélectionne le premier capteur quand aucun ne l'est encore.
+        #
+        # Remplir `options` ne suffit pas : depuis ipywidgets 8.1,
+        # `_propagate_options` sort sans rien faire quand `index` vaut None
+        # (« we don't want to force a selection if the options list
+        # changed », widget_selection.py). Le menu du panneau est construit
+        # vide, donc avec index None, et le restait après le chargement : le
+        # navigateur affichait pourtant le premier capteur, le premier bouton
+        # cliqué répondait « Aucun capteur sélectionné », et il fallait
+        # toucher le menu pour que l'outil démarre.
+        if capteur.index is None and colonnes:
+            capteur.index = 0
 
         # Pré-remplit la fenêtre avec l'étendue réelle des mesures.
         index = session.dataset.data.index

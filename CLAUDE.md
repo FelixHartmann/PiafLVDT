@@ -231,6 +231,15 @@ deux fois trop grandes sur `data/450_O70_CH_2024_et_2025.xlsx`, qui est au pas
 de 30 minutes. Ne pas revenir à une constante. Noter que `dendro`, lui, garde
 son défaut de 48 — mais `get_series` lui passe toujours la valeur de la façade.
 
+Le champ « Points par jour » du panneau 1 vaut **0, qui veut dire « déduire du
+fichier »**, et la valeur n'est transmise que si elle est positive. Il valait
+96 et était toujours transmis, ce qui court-circuitait la déduction : sur
+`data/450_O70_CH_2024_et_2025.xlsx` (pas de 30 min), la série était
+suréchantillonnée à 15 min et les vitesses sortaient deux fois trop grandes,
+tandis que le panneau 5 annonçait « 96 points par jour, déduits du fichier ».
+Garder la valeur positive comme une sortie de secours pour un fichier au pas
+trop irrégulier, pas comme un défaut.
+
 **Unités des fichiers et conversion.** Les mesures sont généralement en µm
 (`Increment_µM`, et les valeurs de `dendro_pechers.csv` vont de 0 à ~3000 sur
 une saison). `DendroDataset` convertit donc en µm et son unité par défaut est
@@ -281,6 +290,40 @@ panneau — relancer la cellule n'accumule donc pas d'écouteurs sur des widgets
 morts. Ajouter un panneau qui doit réagir au chargement d'un fichier passe par
 ce même mécanisme, avec sa propre clé.
 
+**Remplir `options` ne sélectionne rien** : depuis ipywidgets 8.1,
+`_propagate_options` sort sans rien faire quand `index` vaut `None`
+(« we don't want to force a selection if the options list changed »,
+`widget_selection.py`). Le menu du panneau 2 est construit vide, donc avec
+`index = None`, et le restait après le chargement : le navigateur affichait
+pourtant le premier capteur, le premier bouton cliqué répondait « Aucun
+capteur sélectionné », et il fallait toucher le menu pour que l'outil
+démarre. D'où le `capteur.index = 0` de `remplir`, et la vérification de
+`capteur.value` — et pas seulement de `capteur.options` — dans la suite de
+tests. Même piège pour tout menu qu'un panneau remplirait après coup.
+
+**L'export du panneau 8 ne porte que sur le capteur courant** (octobre 2026).
+La série nettoyée exportée est `self.data[[session.colonne]]`, et le nom du
+fichier mentionne le capteur, comme les autres exports. Auparavant toutes les
+colonnes partaient, alors qu'une seule avait été nettoyée — ce qui prêtait à
+confusion. Les dates de croissance suivent le même modèle, via le paramètre
+`file_name` ajouté à `write_start_stop_dates_in_csv` et à
+`DendroDataset.export_growth_dates`. Dans ce fichier, la première colonne
+s'appelle `year` et non `name` : la branche GAM produit un dictionnaire indexé
+par année, d'où le paramètre `name_col` de `put_start_stop_dates_in_dataframe`.
+
+L'export du taux maximal (`_taux_maximal.csv`) est **mis en commentaire** dans
+`panneau_export`. `session.resume_croissance` est toujours calculé et affiché
+par le panneau 7 : seule l'écriture du fichier est désactivée. À trancher —
+réactiver ou supprimer — plutôt qu'à laisser en commentaire.
+
+**`DendroDataset.cleaned_columns` trace les nettoyages mais ne sert encore à
+rien.** Le dictionnaire est rempli par `_record_cleaning` à chaque `clean`
+(seuils, pas de temps, nombre de corrections par colonne) et vidé par `reset`.
+Il est prévu pour le traitement de plusieurs séries à la fois ; aucun panneau
+ne le lit aujourd'hui. Noter que `clean` demande désormais le rapport à
+`clean_lvdt_data` dans tous les cas, `report=False` ne changeant plus que la
+valeur retournée.
+
 **Lissage : seul le GAM est exposé.** L'interface n'utilise que
 `evaluate_gcv_pygam2`. Les branches spline (`csaps`) et Savitzky–Golay existent
 dans l'API et les notebooks d'exploration, mais pas dans le notebook d'équipe.
@@ -292,6 +335,16 @@ L'ancienne version refaisait le test avec ses propres seuils codés en dur (20
 et 10) et sans vérifier que le saut était permanent : elle annonçait des
 dizaines de sauts que « Nettoyer » laissait intacts. Ne pas réintroduire de
 logique de détection séparée.
+
+**Partager le code ne suffit pas : il faut aussi les mêmes défauts.**
+`detect_permanent_shifts_only` gardait `min_two_steps_shift=35` alors que
+`clean_lvdt_data` et `DendroDataset.clean` sont à `None`. La branche
+« étalement » restait donc active du seul côté de la détection, et le
+désaccord était de retour : sur `dendro_pechers.csv` au seuil 50,
+« Détecter » annonçait 6 sauts sur RMT1 que « Nettoyer » laissait tous
+intacts. Les deux valent `None` désormais, `DendroDataset.remove_permanent_shifts`
+comprise, et la suite de tests compare les **effectifs** des deux côtés, non
+plus seulement leur présence.
 
 Dans `remove_permanent_needle_shifts`, le verrou d'examen d'un écart est
 `min(min_one_step_shift, min_two_steps_shift)`, et non `min_two_steps_shift`

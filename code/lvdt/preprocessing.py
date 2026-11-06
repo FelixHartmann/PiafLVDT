@@ -446,7 +446,7 @@ def detect_permanent_shifts_only(
     dataset,
     name,
     min_one_step_shift=70,
-    min_two_steps_shift=35,
+    min_two_steps_shift=None,
     search_range=1
 ):
     """
@@ -463,6 +463,13 @@ def detect_permanent_shifts_only(
     La fonction délègue maintenant à remove_permanent_needle_shifts sur une
     copie du tableau. Détection et correction partagent ainsi le même code et
     les mêmes seuils, et ne peuvent plus diverger.
+
+    `min_two_steps_shift` vaut None, comme pour `clean_lvdt_data` et
+    `DendroDataset.clean` : la branche « étalement » est désactivée des deux
+    côtés. Le défaut de 35 qu'avait cette fonction la laissait active côté
+    détection seulement, et le désaccord était de retour. Sur
+    dendro_pechers.csv, au seuil 50, « Détecter » annonçait 6 sauts sur RMT1
+    que « Nettoyer » laissait tous intacts.
 
     Retour :
     {timestamp: amplitude}

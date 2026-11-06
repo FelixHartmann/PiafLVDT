@@ -479,9 +479,16 @@ class DendroDataset:
         self,
         columns,
         min_one_step_shift=70,
-        min_two_steps_shift=35,
+        min_two_steps_shift=None,
         search_range=1
     ):
+        """
+        Retire les sauts permanents d'une ou plusieurs colonnes.
+
+        `min_two_steps_shift=None` désactive la branche « étalement », comme
+        pour `clean` : c'est le réglage retenu depuis octobre 2026. Lui passer
+        un nombre la réactive.
+        """
 
         self.data = remove_permanent_needle_shifts(
             self.data,
