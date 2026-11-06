@@ -1,93 +1,103 @@
-# PiafLVDT
+# PiafLVDT — analyse de séries dendrométriques LVDT
 
+Outil d'analyse des mesures de dendromètres LVDT posés sur troncs d'arbres :
+nettoyage du signal, indicateurs journaliers et écophysiologiques, lissage,
+puis détection des dates de début et de fin de saison de croissance.
 
+L'outil s'utilise depuis un notebook Jupyter **sans écrire une ligne de
+code** : huit panneaux de réglages et de boutons, à suivre dans l'ordre.
 
-## Getting started
+1. Fichier de mesures
+2. Capteur et période d'analyse
+3. Nettoyage des sauts d'aiguille
+4. Indicateurs journaliers
+5. Indicateurs écophysiologiques (GRO, TWD, TREX, Ω, vitesse)
+6. Lissage par modèle GAM
+7. Taux de croissance et dates de début et de fin de croissance
+8. Export des résultats en CSV
 
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
-
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
-
-## Add your files
-
-* [Create](https://docs.gitlab.com/user/project/repository/web_editor/#create-a-file) or [upload](https://docs.gitlab.com/user/project/repository/web_editor/#upload-a-file) files
-* [Add files using the command line](https://docs.gitlab.com/topics/git/add_files/#add-files-to-a-git-repository) or push an existing Git repository with the following command:
-
-```
-cd existing_repo
-git remote add origin https://forge.inrae.fr/umr_piaf/data_science/piaflvdt.git
-git branch -M main
-git push -uf origin main
-```
-
-## Integrate with your tools
-
-* [Set up project integrations](https://forge.inrae.fr/umr_piaf/data_science/piaflvdt/-/settings/integrations)
-
-## Collaborate with your team
-
-* [Invite team members and collaborators](https://docs.gitlab.com/user/project/members/)
-* [Create a new merge request](https://docs.gitlab.com/user/project/merge_requests/creating_merge_requests/)
-* [Automatically close issues from merge requests](https://docs.gitlab.com/user/project/issues/managing_issues/#closing-issues-automatically)
-* [Enable merge request approvals](https://docs.gitlab.com/user/project/merge_requests/approvals/)
-* [Set auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)
-
-## Test and Deploy
-
-Use the built-in continuous integration in GitLab.
-
-* [Get started with GitLab CI/CD](https://docs.gitlab.com/ci/quick_start/)
-* [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/user/application_security/sast/)
-* [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/topics/autodevops/requirements/)
-* [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/user/clusters/agent/)
-* [Set up protected environments](https://docs.gitlab.com/ci/environments/protected_environments/)
-
-***
-
-# Editing this README
-
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
-
-## Suggestions for a good README
-
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
-
-## Name
-Choose a self-explaining name for your project.
-
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
-
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
-
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
+Les indicateurs écophysiologiques reprennent l'implémentation de référence de
+Feuer et al. (2025), *Tree Growth, Contraction, and Recovery*, « Plant, Cell &
+Environment », [doi:10.1111/pce.15604](https://doi.org/10.1111/pce.15604).
 
 ## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
 
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
+Deux contraintes de versions, qui ne sont pas décoratives : **Python 3.12 ou
+3.13** (`csaps` ne déclare pas encore 3.14) et **`scipy < 1.17`** (`pygam`
+refuse de s'installer au-delà ; la borne est déjà dans `requirements.txt`).
 
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
+```bash
+python3.13 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m ipykernel install --user --name dendro --display-name "Python (dendro)"
+```
 
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
+Vérifier que tout est en place :
 
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
+```bash
+python -c "import numpy, pandas, matplotlib, scipy, pygam, csaps, sklearn, statsmodels, openpyxl, ipywidgets, ipympl; print('Installation OK')"
+```
 
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
+La variante conda ou mamba, les détails et le dépannage sont dans
+**`GUIDE_INSTALLATION_ENVIRONNEMENT.md`**.
 
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
+## Lancer l'outil
 
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
+```bash
+jupyter lab
+```
 
-## License
-For open source projects, say how it is licensed.
+Ouvrir `code/lvdt/Analyse_dendrometrique.ipynb`, choisir le kernel
+*Python (dendro)*, puis menu *Run* et *Run All Cells*. Les huit panneaux
+apparaissent.
 
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+Les graphiques sont interactifs grâce au paquet `ipympl` : chacun porte une
+barre d'outils avec la loupe pour zoomer, la croix fléchée pour se déplacer et
+la maison pour revenir à la vue d'ensemble. Sans `ipympl`, l'outil fonctionne
+quand même, mais les graphiques sont des images fixes.
+
+## Vérifier que l'outil fonctionne
+
+```bash
+cd code/lvdt
+python tests_outil.py
+```
+
+Le script enchaîne les huit panneaux sur `data/dendro_pechers.csv` et affiche
+une ligne par vérification. **À lancer après toute modification du code.**
+
+## Attention : vider les sorties du notebook avant de le commiter
+
+Avant de commiter `code/lvdt/Analyse_dendrometrique.ipynb`, dans JupyterLab :
+menu *Kernel*, puis *Restart Kernel and Clear All Outputs*, puis sauvegarder.
+
+Ses sorties ne sont que des vues de widgets, qui ne réaffichent rien sans
+noyau vivant : on ne perd donc aucune information. En revanche elles changent
+à chaque exécution, et git ne sait pas fusionner le JSON d'un notebook : sans
+ce nettoyage, deux personnes qui modifient le notebook obtiennent un conflit à
+régler à la main.
+
+**Exception :** `code/lvdt/analyse_placette_d_troncais.ipynb` garde ses
+sorties. C'est un notebook de démonstration, ses graphiques sont son contenu.
+
+Avant chaque commit, un coup d'œil à `git status --short` et
+`git diff --stat` évite d'embarquer un notebook simplement ré-exécuté.
+
+## Organisation du dépôt
+
+| Chemin | Contenu |
+|---|---|
+| `code/lvdt/Analyse_dendrometrique.ipynb` | le notebook d'équipe, celui à utiliser |
+| `code/lvdt/dendro_ui.py` | les huit panneaux de l'interface |
+| `code/lvdt/DendroDataset.py` | l'API, point d'entrée du traitement |
+| `code/lvdt/dendro.py` | indicateurs de Feuer et al. (2025), code tiers |
+| `code/lvdt/tests_outil.py` | la suite de tests |
+| `data/` | jeux de données d'exemple |
+| `GUIDE_INSTALLATION_ENVIRONNEMENT.md` | installation détaillée |
+| `CLAUDE.md` | notes de développement : architecture et pièges connus |
+
+`Documentation_outil_python_dendrometrie.docx` est la documentation
+utilisateur en 18 sections. Elle est **antérieure aux corrections d'octobre
+2026** et ne décrit pas encore le panneau des indicateurs écophysiologiques ni
+le nouveau comportement des seuils de nettoyage : à reprendre avant diffusion.
