@@ -1,0 +1,1334 @@
+"""
+Tests de l'outil d'analyse dendrométrique.
+
+À lancer depuis ce dossier, avec l'environnement du projet :
+
+    python tests_outil.py
+
+Le script affiche une ligne par vérification et termine sur un bilan. Aucune
+bibliothèque de test n'est nécessaire : c'est du Python ordinaire, pour qu'il
+reste lançable sans rien installer de plus.
+
+Les tests portent sur ce qui s'est déjà cassé en silence :
+
+- le pas de temps déduit du fichier, dont dépendent toutes les vitesses ;
+- l'accord entre la détection et la correction des sauts d'aiguille ;
+- l'effet réel des seuils de nettoyage ;
+- le fait que le choix des variables commande bien les sorties ;
+- la cohérence des indicateurs écophysiologiques.
+"""
+
+import contextlib
+import io
+import sys
+from pathlib import Path
+
+import matplotlib
+
+# Les tests ne doivent rien afficher à l'écran.
+matplotlib.use("Agg")
+
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import ipywidgets as widgets
+
+
+def plt_close(figure):
+    plt.close(figure)
+
+
+def figures_vivantes():
+    """
+    Ensemble des figures matplotlib actuellement ouvertes, par identité.
+
+    On ne peut pas se fier au numéro de figure : matplotlib le réattribue à la
+    figure suivante dès qu'une figure est fermée, si bien que
+    `fignum_exists(f.number)` redevient vrai pour une *autre* figure.
+    """
+
+    return {id(plt.figure(numero)) for numero in plt.get_fignums()}
+
+# Hors noyau Jupyter, `with widgets.Output():` lève une exception. Les
+# panneaux s'en servent pour afficher leurs résultats, donc on neutralise la
+# capture avant d'importer l'interface.
+widgets.Output.__enter__ = lambda self: self
+widgets.Output.__exit__ = lambda self, *a: False
+widgets.Output.clear_output = lambda self, **k: None
+
+import dendro_ui as ui
+from DendroDataset import DendroDataset
+
+
+RACINE = Path(__file__).resolve().parent.parent.parent
+
+FICHIER = RACINE / "data" / "dendro_pechers.csv"
+
+# Série de ce fichier dont les sauts restent sous 35 : c'est celle qui mettait
+# le nettoyage en échec silencieux.
+SERIE = "NLT1"
+
+
+# ---------------------------------------------------------------------------
+# Utilitaires
+# ---------------------------------------------------------------------------
+
+_resultats = []
+
+
+def verifier(nom, condition, detail=""):
+    """
+    Enregistre et affiche le résultat d'une vérification.
+    """
+
+    _resultats.append((nom, bool(condition)))
+
+    etat = "OK   " if condition else "ÉCHEC"
+
+    print(f"  {etat}  {nom}" + (f"  [{detail}]" if detail else ""))
+
+
+@contextlib.contextmanager
+def silence():
+    """
+    Masque les impressions de diagnostic des modules de chargement.
+    """
+
+    with contextlib.redirect_stdout(io.StringIO()):
+        yield
+
+
+def charger(colonne=SERIE):
+    """
+    Charge le fichier de test et prépare une session sur une colonne.
+    """
+
+    with silence():
+        dataset = DendroDataset.load(FICHIER)
+
+    session = ui.demarrer()
+    session.dataset = dataset
+    session.chemin = str(FICHIER)
+    session.colonne = colonne
+
+    return session
+
+
+def descendre(racine, classe):
+    """
+    Collecte récursivement les widgets d'une classe donnée dans un panneau.
+    """
+
+    trouves = []
+
+    if isinstance(racine, classe):
+        trouves.append(racine)
+
+    for enfant in getattr(racine, "children", []):
+        trouves.extend(descendre(enfant, classe))
+
+    return trouves
+
+
+def bouton(panneau, fragment):
+    """
+    Retrouve un bouton par un fragment de son libellé.
+    """
+
+    return [b for b in descendre(panneau, widgets.Button)
+            if fragment in b.description][0]
+
+
+def cliquer(bouton_widget):
+    with silence():
+        bouton_widget.click()
+
+
+class CompteurDeFigures:
+    """
+    Compte les figures réellement tracées par un panneau.
+
+    Les panneaux passent tous par `plot_overlay` : l'intercepter suffit à
+    savoir ce qui a été tracé, sans ouvrir de fenêtre.
+    """
+
+    def __enter__(self):
+        self.titres = []
+        self._initial = ui.plot_overlay
+
+        def relais(courbes, **kwargs):
+            self.titres.append(kwargs.get("title"))
+            return self._initial(courbes, **kwargs)
+
+        ui.plot_overlay = relais
+        return self
+
+    def __exit__(self, *a):
+        ui.plot_overlay = self._initial
+        return False
+
+
+# ---------------------------------------------------------------------------
+# Tests
+# ---------------------------------------------------------------------------
+
+def test_pas_de_temps():
+    """
+    Le nombre de points par jour doit venir du fichier, pas d'une valeur
+    par défaut : il met les dérivées à l'échelle du jour.
+    """
+
+    print("\nPas de temps déduit du fichier")
+
+    session = charger()
+
+    verifier(
+        "fichier au pas de 15 min reconnu",
+        session.dataset.points_per_day == 96,
+        f"{session.dataset.points_per_day} points/jour",
+    )
+
+    # Une série au pas de 30 minutes doit donner 48, et non 96.
+    index = pd.date_range("2025-01-01", periods=96 * 4, freq="30min")
+
+    demi_heure = pd.DataFrame(
+        {"capteur": np.arange(len(index), dtype=float)}, index=index
+    )
+
+    verifier(
+        "fichier au pas de 30 min reconnu",
+        DendroDataset.from_dataframe(demi_heure).points_per_day == 48,
+    )
+
+
+def test_actualisation_capteurs():
+    """
+    Charger un nouveau fichier doit actualiser la liste des capteurs du
+    panneau 2 automatiquement, sans clic sur « Actualiser la liste ».
+
+    La fenêtre de dates est remise à l'étendue réelle des mesures : la
+    précédente ne correspond plus au fichier chargé.
+    """
+
+    print("\nActualisation automatique de la liste des capteurs")
+
+    from datetime import date
+    import tempfile
+
+    session = ui.demarrer()
+
+    # Ordre du notebook : les panneaux sont bâtis (Run All Cells) avant que
+    # le fichier ne soit chargé.
+    panneau_capteur = ui.panneau_capteur(session)
+
+    capteur = descendre(panneau_capteur, widgets.Dropdown)[0]
+    debut = [c for c in descendre(panneau_capteur, widgets.DatePicker)
+             if "Début" in c.description][0]
+    fin = [c for c in descendre(panneau_capteur, widgets.DatePicker)
+           if "Fin" in c.description][0]
+
+    verifier("avant chargement, la liste des capteurs est vide",
+             list(capteur.options) == [])
+
+    panneau_fichier = ui.panneau_fichier(session)
+    chemin = [c for c in descendre(panneau_fichier, widgets.Text)
+              if "chemin" in c.description.lower()][0]
+
+    chemin.value = str(FICHIER)
+
+    cliquer(bouton(panneau_fichier, "Charger"))
+
+    verifier(
+        "la liste suit le fichier chargé",
+        list(capteur.options) == list(session.dataset.data.columns),
+        str(capteur.options),
+    )
+
+    verifier(
+        "la fenêtre prend l'étendue du fichier",
+        debut.value == session.dataset.data.index.min().date()
+        and fin.value == session.dataset.data.index.max().date(),
+        f"du {debut.value} au {fin.value}",
+    )
+
+    # Un second fichier doit remplacer la liste, sans aucun bouton.
+    chemin2 = None
+
+    with tempfile.TemporaryDirectory() as dossier:
+
+        chemin2 = Path(dossier) / "deuxieme.csv"
+
+        index = pd.date_range("2026-03-01", periods=48, freq="30min")
+
+        # Valeurs non incrémentales : une suite 0, 1, 2… serait supprimée
+        # par `prepare_dataframe` comme colonne d'index.
+        pd.DataFrame(
+            {"CAP_A": (np.arange(len(index)) % 7).astype(float),
+             "CAP_B": (np.arange(len(index)) % 11).astype(float)},
+            index=index,
+        ).to_csv(chemin2, index_label="Date")
+
+        chemin.value = str(chemin2)
+
+        cliquer(bouton(panneau_fichier, "Charger"))
+
+    verifier(
+        "le second fichier remplace la liste",
+        list(capteur.options) == ["CAP_A", "CAP_B"],
+        str(capteur.options),
+    )
+
+    verifier(
+        "la fenêtre est remise à l'étendue du second fichier",
+        debut.value == date(2026, 3, 1) and fin.value == date(2026, 3, 1),
+        f"du {debut.value} au {fin.value}",
+    )
+
+
+def test_accord_detection_nettoyage():
+    """
+    « Détecter » et « Nettoyer » doivent voir les mêmes sauts.
+
+    C'est le défaut signalé sur dendro_pechers.csv : la détection annonçait
+    des dizaines de sauts que le nettoyage laissait intacts, parce que les
+    deux fonctions utilisaient des seuils différents.
+    """
+
+    print("\nAccord entre détection et nettoyage")
+
+    for seuil in (70, 40, 24):
+
+        session = charger()
+
+        zones = session.dataset.detect_needle_shifts(
+            names=[SERIE],
+            transient_kwargs={"min_shift": seuil},
+            permanent_kwargs={"min_one_step_shift": seuil},
+        )
+
+        detectes = len(zones.get(SERIE, []))
+
+        session = charger()
+
+        with silence():
+            _, rapport = session.dataset.clean(
+                columns=[SERIE],
+                transient_threshold=seuil,
+                permanent_threshold=seuil,
+                report=True,
+            )
+
+        corriges = (len(rapport["transient"].get(SERIE, {}))
+                    + len(rapport["permanent"].get(SERIE, {})))
+
+        verifier(
+            f"seuil {seuil} : détection et correction d'accord",
+            (detectes > 0) == (corriges > 0),
+            f"{detectes} zone(s) détectée(s), {corriges} correction(s)",
+        )
+
+
+def test_seuil_permanent_operant():
+    """
+    Le seuil des sauts permanents doit agir, y compris sous 35.
+
+    Avant correction, l'examen des écarts était verrouillé sur un seuil
+    interne de 35 : sur une série dont le plus grand écart vaut 28, le
+    nettoyage ne faisait rien quelle que soit la valeur réglée.
+    """
+
+    print("\nEffet réel du seuil des sauts permanents")
+
+    modifies = []
+
+    for seuil in (70, 40, 24):
+
+        session = charger()
+
+        avant = session.dataset.data[SERIE].copy()
+
+        with silence():
+            session.dataset.clean(
+                columns=[SERIE],
+                transient_threshold=200,   # on isole les sauts permanents
+                permanent_threshold=seuil,
+            )
+
+        apres = session.dataset.data[SERIE]
+
+        modifies.append(int(((apres - avant).abs() > 0).sum()))
+
+    verifier(
+        "seuil 70 : aucun saut de cette série ne l'atteint",
+        modifies[0] == 0,
+        f"{modifies[0]} point(s) modifié(s)",
+    )
+
+    verifier(
+        "seuil 24 : les sauts sont corrigés",
+        modifies[2] > 0,
+        f"{modifies[2]} point(s) modifié(s)",
+    )
+
+    verifier(
+        "baisser le seuil ne corrige jamais moins",
+        modifies == sorted(modifies),
+        " puis ".join(str(n) for n in modifies),
+    )
+
+
+def test_etalement_desactive():
+    """
+    La branche « étalement » doit être hors service par défaut.
+
+    Elle corrigeait un saut réparti sur deux pas de temps dès que chacun
+    atteignait la moitié du seuil. Sur les séries de dendro_pechers.csv, elle
+    déclenchait en période de gel : la réhydratation matinale après une nuit
+    de gel remonte le tronc de plusieurs dizaines de microns en deux pas, ce
+    que l'algorithme ne distingue pas d'une marche instrumentale. Le 1er
+    janvier 2026, elle corrigeait 10 des 12 capteurs à la même heure — or un
+    saut d'aiguille est un défaut mécanique et ne peut pas en toucher dix
+    simultanément.
+
+    Le code de la branche est conservé : lui passer un seuil la réactive.
+    """
+
+    print("\nBranche « étalement » désactivée par défaut")
+
+    from preprocessing import remove_permanent_needle_shifts
+
+    session = charger()
+
+    seuil = 33
+
+    def corrections(deux_pas):
+        """Capteurs corrigés le 1er janvier 2026, un jour de gel."""
+
+        touches = set()
+
+        for colonne in session.dataset.data.columns:
+
+            with silence():
+                _, rapport = remove_permanent_needle_shifts(
+                    session.dataset.data, [colonne],
+                    min_one_step_shift=seuil,
+                    min_two_steps_shift=deux_pas,
+                    report=True,
+                )
+
+            for horodatage in rapport.get(colonne, {}):
+                if pd.Timestamp(horodatage).normalize() == pd.Timestamp("2026-01-01"):
+                    touches.add(colonne)
+
+        return touches
+
+    avec = corrections(seuil / 2)
+    sans = corrections(None)
+
+    verifier(
+        "réactivée, la branche corrige l'épisode de gel sur beaucoup de capteurs",
+        len(avec) >= 8,
+        f"{len(avec)} capteur(s) le 1er janvier",
+    )
+
+    verifier(
+        "désactivée, elle en corrige nettement moins",
+        len(sans) < len(avec) / 2,
+        f"{len(sans)} capteur(s) au lieu de {len(avec)}",
+    )
+
+    # Le défaut de la fonction, et donc de toute la chaîne, est le mode strict.
+    with silence():
+        _, par_defaut = remove_permanent_needle_shifts(
+            session.dataset.data, [SERIE], min_one_step_shift=seuil, report=True
+        )
+        _, explicite = remove_permanent_needle_shifts(
+            session.dataset.data, [SERIE], min_one_step_shift=seuil,
+            min_two_steps_shift=None, report=True
+        )
+
+    verifier(
+        "le mode strict est le comportement par défaut",
+        par_defaut == explicite,
+    )
+
+    # Aucune correction ne doit plus être plus petite que le seuil : c'était
+    # la signature de l'étalement, qui rapportait chaque demi-saut. On balaie
+    # toutes les séries, celle du reste des tests n'ayant aucun saut à 33.
+    amplitudes = []
+
+    for colonne in session.dataset.data.columns:
+
+        with silence():
+            _, rapport = remove_permanent_needle_shifts(
+                session.dataset.data, [colonne],
+                min_one_step_shift=seuil, report=True,
+            )
+
+        amplitudes += [abs(v) for v in rapport.get(colonne, {}).values()]
+
+    verifier(
+        "aucune correction sous le seuil réglé",
+        amplitudes and all(a >= seuil for a in amplitudes),
+        f"{len(amplitudes)} correction(s), la plus petite à "
+        f"{min(amplitudes):.0f} pour un seuil de {seuil}"
+        if amplitudes else "aucune correction, test sans portée",
+    )
+
+    # Et la branche réactivée en rapportait bien, elle, sous le seuil.
+    sous_seuil = []
+
+    for colonne in session.dataset.data.columns:
+
+        with silence():
+            _, rapport = remove_permanent_needle_shifts(
+                session.dataset.data, [colonne],
+                min_one_step_shift=seuil, min_two_steps_shift=seuil / 2,
+                report=True,
+            )
+
+        sous_seuil += [abs(v) for v in rapport.get(colonne, {}).values()
+                       if abs(v) < seuil]
+
+    verifier(
+        "c'est bien l'étalement qui produisait ces amplitudes trompeuses",
+        len(sous_seuil) > 0,
+        f"{len(sous_seuil)} correction(s) sous le seuil quand elle est active",
+    )
+
+
+def test_choix_des_variables():
+    """
+    Le choix des variables doit commander le tableau et les graphiques.
+
+    Auparavant le tableau affichait et exportait les dix colonnes quelle que
+    soit la sélection, ce qui donnait l'impression que la liste ne servait
+    à rien.
+    """
+
+    print("\nChoix des variables, liste unique")
+
+    session = charger()
+    panneau = ui.panneau_indicateurs(session)
+
+    listes = descendre(panneau, widgets.SelectMultiple)
+
+    verifier("une seule liste de variables", len(listes) == 1,
+             f"{len(listes)} liste(s)")
+
+    liste = listes[0]
+    calculer = bouton(panneau, "Calculer")
+
+    # Un mélange de statistiques et de grandeurs du cycle doit tenir dans un
+    # seul tableau, dans l'ordre du menu.
+    for choix in (
+        ("median", "amplitude"),
+        ("min", "max", "std"),
+        ("SRI",),
+        ("median", "Dephasage", "Difference"),
+        ("amplitude", "hour_min", "hour_max"),
+    ):
+
+        liste.value = choix
+
+        with CompteurDeFigures() as figures:
+            cliquer(calculer)
+
+        attendu = [v for v in ui._VARIABLES_JOURNALIERES if v in choix]
+
+        verifier(
+            f"sélection {choix} respectée",
+            list(session.indicateurs.columns) == attendu
+            and len(figures.titres) == len(attendu),
+            f"tableau {list(session.indicateurs.columns)}, "
+            f"{len(figures.titres)} figure(s)",
+        )
+
+
+def test_variables_de_cycle_et_decalage():
+    """
+    Les grandeurs du cycle journalier se calculent de minuit à minuit.
+
+    Les réunir avec des statistiques décalées donnerait une jointure bancale :
+    le panneau doit les écarter en le disant, pas produire des colonnes
+    trouées.
+    """
+
+    print("\nGrandeurs de cycle et décalage horaire")
+
+    session = charger()
+    panneau = ui.panneau_indicateurs(session)
+
+    verifier(
+        "plus de menu d'agrégation",
+        not descendre(panneau, widgets.Dropdown),
+        f"{len(descendre(panneau, widgets.Dropdown))} menu(s) déroulant(s)",
+    )
+
+    liste = descendre(panneau, widgets.SelectMultiple)[0]
+    liste.value = ("median", "Dephasage")
+
+    decalage = [c for c in descendre(panneau, widgets.IntSlider)
+                if "journée" in c.description][0]
+    decalage.value = 6
+
+    cliquer(bouton(panneau, "Calculer"))
+
+    verifier(
+        "avec décalage, le déphasage est écarté et la médiane reste",
+        list(session.indicateurs.columns) == ["median"],
+        str(list(session.indicateurs.columns)),
+    )
+
+    # Sans décalage, les deux doivent cohabiter sans trou.
+    decalage.value = 0
+
+    cliquer(bouton(panneau, "Calculer"))
+
+    table = session.indicateurs
+
+    verifier(
+        "sans décalage, les deux cohabitent",
+        list(table.columns) == ["median", "Dephasage"],
+        str(list(table.columns)),
+    )
+
+    verifier(
+        "le déphasage n'est pas majoritairement vide",
+        table["Dephasage"].notna().mean() > 0.9,
+        f"{100 * table['Dephasage'].notna().mean():.0f} % de valeurs présentes",
+    )
+
+    # Le décalage doit continuer d'agir sur les statistiques.
+    liste.value = ("median",)
+
+    cliquer(bouton(panneau, "Calculer"))
+    sans_decalage = session.indicateurs["median"].copy()
+
+    decalage.value = 6
+    cliquer(bouton(panneau, "Calculer"))
+    avec_decalage = session.indicateurs["median"]
+
+    verifier(
+        "le décalage change bien les statistiques",
+        not sans_decalage.equals(avec_decalage.reindex(sans_decalage.index)),
+    )
+
+
+def test_signe_du_decalage():
+    """
+    Le décalage doit être positif : `shift=6` donne des journées de 06 h
+    à 06 h.
+
+    L'offset passé à pandas valait `-shift`, ce qui faisait commencer la
+    journée à `24 - shift` heures : le curseur sur 6 produisait des journées
+    de 18 h à 18 h, étiquetées sur la veille. Seule la valeur 12 tombait
+    juste, par symétrie, et c'était le seul usage du projet.
+    """
+
+    print("\nSigne du décalage horaire")
+
+    session = charger()
+
+    for heure in (0, 3, 6, 12, 18, 23):
+
+        with silence():
+            table = session.dataset.compute_daily_values(
+                names=[SERIE], shift=heure
+            )[SERIE]
+
+        # La première ligne peut être tronquée : on regarde la deuxième.
+        debut = table.index[1]
+
+        verifier(
+            f"curseur {heure} : la journée commence à {heure:02d} h",
+            debut.hour == heure,
+            f"commence à {debut.strftime('%Hh')}",
+        )
+
+    # La correction ne doit rien changer à midi-midi, seul appel du projet.
+    with silence():
+        midi = session.dataset.compute_noon_noon_values(names=[SERIE])[SERIE]
+        douze = session.dataset.compute_daily_values(
+            names=[SERIE], shift=12
+        )[SERIE]
+
+    verifier(
+        "midi à midi reste identique",
+        midi.equals(douze) and midi.index[1].hour == 12,
+    )
+
+
+def test_effet_du_decalage_affiche():
+    """
+    Le panneau doit écrire à côté du curseur la fenêtre obtenue et les
+    variables concernées, et ce texte doit suivre le curseur.
+    """
+
+    print("\nEffet du décalage annoncé dans le panneau")
+
+    session = charger()
+    panneau = ui.panneau_indicateurs(session)
+
+    textes = [w for w in descendre(panneau, widgets.HTML)
+              if "journée" in w.value or "minuit" in w.value]
+
+    verifier("un texte décrit le décalage", bool(textes),
+             f"{len(textes)} bloc(s) trouvé(s)")
+
+    if not textes:
+        return
+
+    effet = textes[0]
+
+    verifier(
+        "à 0, le texte annonce minuit à minuit",
+        "minuit à minuit" in effet.value,
+    )
+
+    decalage = [c for c in descendre(panneau, widgets.IntSlider)
+                if "journée" in c.description][0]
+
+    decalage.value = 6
+
+    verifier(
+        "à 6, le texte annonce la fenêtre 06 h",
+        "06 h à 06 h" in effet.value,
+    )
+
+    verifier(
+        "le texte nomme les variables indisponibles",
+        "Déphasage" in effet.value and "Indisponibles" in effet.value,
+    )
+
+    verifier(
+        "le texte nomme les variables recalculées",
+        "Médiane" in effet.value and "Recalculées" in effet.value,
+    )
+
+
+def test_definitions_affichees():
+    """
+    Le tableau des définitions doit couvrir toutes les variables du menu.
+    """
+
+    print("\nDéfinitions des variables")
+
+    html = ui._tableau_des_definitions().value
+
+    absentes = [nom for nom in ui._VARIABLES_JOURNALIERES
+                if f"<code>{nom}</code>" not in html]
+
+    verifier(
+        "chaque variable du menu est documentée",
+        not absentes,
+        f"absentes : {absentes}" if absentes else
+        f"{len(ui._VARIABLES_JOURNALIERES)} variables documentées",
+    )
+
+
+def test_vue_densemble_des_sauts():
+    """
+    « Détecter » doit montrer d'abord la série entière avec les sauts
+    encadrés, puis le détail limité par le curseur « Zones à montrer ».
+
+    Les numéros des boîtes doivent correspondre à ceux des zooms, sans quoi
+    la vérification zone par zone est impossible.
+    """
+
+    print("\nVue d'ensemble des sauts détectés")
+
+    session = charger("NLAGF1")
+
+    seuil = 24
+
+    zones = session.dataset.detect_needle_shifts(
+        names=["NLAGF1"],
+        transient_kwargs={"min_shift": seuil},
+        permanent_kwargs={"min_one_step_shift": seuil},
+    )
+
+    trouvees = zones["NLAGF1"]
+
+    verifier("des sauts sont détectés", len(trouvees) > 5,
+             f"{len(trouvees)} zone(s)")
+
+    detaillees = 5
+
+    vue = session.dataset.plot_shift_overview(
+        zones, "NLAGF1", max_details=detaillees
+    )
+
+    verifier("une vue d'ensemble est produite", vue is not None)
+
+    if vue is None:
+        return
+
+    axe = vue.axes[0]
+
+    verifier(
+        "une boîte par saut détecté",
+        len(axe.patches) == len(trouvees),
+        f"{len(axe.patches)} boîte(s) pour {len(trouvees)} zone(s)",
+    )
+
+    verifier(
+        "chaque saut porte son numéro",
+        [t.get_text() for t in axe.texts]
+        == [str(i) for i in range(1, len(trouvees) + 1)],
+    )
+
+    # Un marqueur par saut, plus la courbe elle-même. Le marqueur se dessine
+    # en points d'écran : c'est lui qui reste visible quel que soit le zoom.
+    verifier(
+        "un marqueur par saut, en plus de la courbe",
+        len(axe.lines) == len(trouvees) + 1,
+        f"{len(axe.lines)} tracé(s) pour {len(trouvees)} saut(s)",
+    )
+
+    # La boîte, elle, est en coordonnées de données et doit serrer le saut :
+    # deux pas d'échantillonnage de part et d'autre, soit une heure pour une
+    # série au pas de 15 minutes. Une boîte large resterait large en zoomant
+    # et ses bords sortiraient de l'écran.
+    pas_en_jours = 1 / 96
+
+    simples = [boite for boite, zone in zip(axe.patches, trouvees)
+               if not zone.get("events")]
+
+    verifier(
+        "la boîte serre le saut, à deux pas de part et d'autre",
+        simples and all(
+            abs(boite.get_width() - 4 * pas_en_jours) < 1e-9
+            for boite in simples
+        ),
+        f"{len(simples)} boîte(s) simple(s) de "
+        f"{simples[0].get_width() * 24:.1f} h" if simples else "aucune",
+    )
+
+    # Même les zones fusionnées, qui couvrent plusieurs sauts proches, doivent
+    # rester sous la distance de fusion d'un jour, plus les marges.
+    verifier(
+        "aucune boîte ne dépasse la distance de fusion",
+        max(boite.get_width() for boite in axe.patches) <= 1 + 4 * pas_en_jours,
+        f"la plus large fait {max(b.get_width() for b in axe.patches) * 24:.1f} h",
+    )
+
+    # Les zones détaillées sont en trait plein, les autres en pointillé.
+    pleins = [q for q in axe.patches if q.get_linestyle() == "-"]
+
+    verifier(
+        "les sauts détaillés se distinguent des autres",
+        len(pleins) == detaillees,
+        f"{len(pleins)} en trait plein sur {len(trouvees)}",
+    )
+
+    # La boîte doit encadrer le saut, pas la saison : sa hauteur reste petite
+    # devant l'amplitude totale de la série.
+    etendue = float(session.dataset.data["NLAGF1"].max()
+                    - session.dataset.data["NLAGF1"].min())
+
+    plus_haute = max(q.get_height() for q in axe.patches)
+
+    verifier(
+        "les boîtes encadrent le saut, pas la croissance",
+        plus_haute < 0.25 * etendue,
+        f"boîte la plus haute {plus_haute:.0f} pour une série de {etendue:.0f}",
+    )
+
+    plt_close(vue)
+
+    # Les zooms reprennent la même numérotation.
+    zooms = session.dataset.plot_detected_shifts(
+        zones, "NLAGF1", max_plots=3
+    )
+
+    verifier(
+        "les zooms sont numérotés comme les boîtes",
+        [f.axes[0].get_title().split(" —")[0] for f in zooms]
+        == ["Zone 1", "Zone 2", "Zone 3"],
+    )
+
+    for f in zooms:
+        plt_close(f)
+
+    # Sans saut détecté, pas de figure vide.
+    verifier(
+        "aucune vue d'ensemble s'il n'y a aucun saut",
+        session.dataset.plot_shift_overview({"NLAGF1": []}, "NLAGF1") is None,
+    )
+
+
+def test_canevas_et_non_figure():
+    """
+    En rendu interactif, c'est le canevas qui doit être affiché.
+
+    `display(figure)` n'émet qu'un `image/png` : le graphique s'affiche, mais
+    fixe, sans barre d'outils et sans la moindre erreur pour l'expliquer.
+    Seul `display(figure.canvas)` émet la vue widget interactive. C'est une
+    régression invisible à l'œil du développeur et coûteuse à diagnostiquer :
+    d'où ce test.
+    """
+
+    print("\nAffichage du canevas plutôt que de la figure")
+
+    initial = ui._INTERACTIF
+    vrai_display = ui.display
+
+    recus = []
+
+    def espion(objet):
+        recus.append(objet)
+
+    ui._INTERACTIF = True
+    ui.display = espion
+    ui._FIGURES_AFFICHEES.clear()
+
+    try:
+        figure = plt.figure()
+        sortie = widgets.Output()
+
+        ui._afficher_figure(sortie, figure)
+
+        verifier(
+            "un seul objet est affiché",
+            len(recus) == 1,
+            f"{len(recus)} objet(s)",
+        )
+
+        if recus:
+            verifier(
+                "c'est le canevas, pas la figure",
+                recus[0] is figure.canvas,
+                type(recus[0]).__name__,
+            )
+
+        verifier(
+            "la figure reste ouverte",
+            id(figure) in figures_vivantes(),
+        )
+
+        # La figure doit être rendue avant l'affichage : sans cela, le comm
+        # du canevas s'ouvre avec une image vide et le premier graphique de
+        # la session apparaît muet (il faut recliquer pour le voir).
+        verifier(
+            "la figure est dessinée avant l'affichage",
+            not figure.stale,
+        )
+
+    finally:
+        ui.display = vrai_display
+        ui._INTERACTIF = initial
+        for liste in ui._FIGURES_AFFICHEES.values():
+            for f in liste:
+                plt.close(f)
+        ui._FIGURES_AFFICHEES.clear()
+
+    # En rendu fixe, c'est bien la figure qui part à l'affichage, et elle est
+    # refermée pour ne pas réapparaître en fin de cellule.
+    recus.clear()
+    ui.display = espion
+
+    try:
+        figure = plt.figure()
+        ui._afficher_figure(widgets.Output(), figure)
+
+        verifier(
+            "en rendu fixe, c'est la figure qui est affichée",
+            len(recus) == 1 and recus[0] is figure,
+        )
+
+        verifier(
+            "et elle est refermée",
+            id(figure) not in figures_vivantes(),
+        )
+
+    finally:
+        ui.display = vrai_display
+
+
+def test_figures_interactives():
+    """
+    En rendu interactif, les figures affichées doivent rester ouvertes, et
+    celles du calcul précédent être fermées au calcul suivant.
+
+    Une figure fermée perd son canevas et se fige en image : c'est ce que
+    faisait `_afficher_figure`, qui fermait systématiquement. À l'inverse, ne
+    jamais fermer laisserait s'accumuler les canevas de tous les clics.
+
+    Le test force le mode interactif : la suite tourne sans notebook, donc
+    `_INTERACTIF` y vaut False et c'est la branche du rendu fixe qui
+    s'exécuterait.
+    """
+
+    print("\nCycle de vie des figures interactives")
+
+    initial = ui._INTERACTIF
+    ui._INTERACTIF = True
+    ui._FIGURES_AFFICHEES.clear()
+
+    try:
+        session = charger("NLAGF1")
+        panneau = ui.panneau_nettoyage(session)
+
+        for curseur in descendre(panneau, widgets.FloatSlider):
+            curseur.value = 24
+
+        zones_max = [c for c in descendre(panneau, widgets.IntSlider)
+                     if "Zones" in c.description][0]
+        zones_max.value = 2
+
+        detecter = bouton(panneau, "Détecter")
+
+        cliquer(detecter)
+
+        retenues = sum(len(v) for v in ui._FIGURES_AFFICHEES.values())
+
+        verifier(
+            "les figures restent ouvertes pour rester manipulables",
+            retenues > 0,
+            f"{retenues} figure(s) vivante(s)",
+        )
+
+        ouvertes = [f for liste in ui._FIGURES_AFFICHEES.values()
+                    for f in liste]
+
+        vivantes = figures_vivantes()
+
+        verifier(
+            "elles ne sont pas fermées",
+            all(id(f) in vivantes for f in ouvertes),
+        )
+
+        anciennes = list(ouvertes)
+
+        cliquer(detecter)
+
+        verifier(
+            "un second calcul ne les accumule pas",
+            sum(len(v) for v in ui._FIGURES_AFFICHEES.values()) == retenues,
+            f"{sum(len(v) for v in ui._FIGURES_AFFICHEES.values())} figure(s)",
+        )
+
+        vivantes = figures_vivantes()
+
+        verifier(
+            "les figures du calcul précédent sont bien fermées",
+            not any(id(f) in vivantes for f in anciennes),
+            f"{sum(id(f) in vivantes for f in anciennes)} ancienne(s) encore "
+            "ouverte(s)",
+        )
+
+    finally:
+        for liste in ui._FIGURES_AFFICHEES.values():
+            for f in liste:
+                plt.close(f)
+        ui._FIGURES_AFFICHEES.clear()
+        ui._INTERACTIF = initial
+
+
+def test_invalidation_apres_nettoyage():
+    """
+    Nettoyer rend périmés les résultats des étapes suivantes.
+
+    Les laisser en session ferait exporter des chiffres calculés sur des
+    données qui n'existent plus.
+    """
+
+    print("\nInvalidation des étapes suivantes après nettoyage")
+
+    session = charger()
+
+    cliquer(bouton(ui.panneau_indicateurs(session), "Calculer"))
+
+    panneau = ui.panneau_nettoyage(session)
+
+    for curseur in descendre(panneau, widgets.FloatSlider):
+        if "permanent" in curseur.description:
+            curseur.value = 24
+
+    cliquer(bouton(panneau, "Nettoyer"))
+
+    verifier(
+        "les indicateurs journaliers sont remis à zéro",
+        session.indicateurs is None,
+    )
+
+
+def test_indicateurs_ecophysiologiques():
+    """
+    GRO, TWD, TREX, Ω et la vitesse de croissance doivent se calculer et
+    respecter leurs propriétés de définition.
+    """
+
+    print("\nIndicateurs écophysiologiques")
+
+    session = charger()
+    panneau = ui.panneau_ecophysio(session)
+
+    liste = descendre(panneau, widgets.SelectMultiple)[0]
+    liste.value = ("GRO", "TWD", "GRO_rate", "TREX", "omega")
+
+    with CompteurDeFigures() as figures:
+        cliquer(bouton(panneau, "Calculer"))
+
+    table = session.ecophysio
+
+    verifier(
+        "les cinq indicateurs sont calculés",
+        table is not None and len(table.columns) == 5,
+        str(list(table.columns)) if table is not None else "aucun",
+    )
+
+    verifier("un graphique par indicateur", len(figures.titres) == 5)
+
+    if table is None:
+        return
+
+    # GRO est un maximum cumulé : il ne peut pas décroître.
+    verifier(
+        "GRO ne décroît jamais",
+        bool((table["GRO"].diff().dropna() >= -1e-9).all()),
+    )
+
+    # TWD est l'écart entre GRO et le signal courant, donc positif ou nul.
+    verifier("TWD reste positif ou nul", float(table["TWD"].min()) >= 0)
+
+    # Ω est une fraction de jours.
+    verifier(
+        "Ω reste entre 0 et 1",
+        float(table["omega"].min()) >= 0 and float(table["omega"].max()) <= 1,
+    )
+
+    # TREX se compte en jours entiers.
+    verifier(
+        "TREX est un nombre de jours entier",
+        bool(np.allclose(table["TREX"].dropna() % 1, 0)),
+        f"maximum {table['TREX'].max():.0f} jours",
+    )
+
+
+def test_role_de_la_fenetre():
+    """
+    La fenêtre ne doit agir que sur la vitesse de croissance et sur Ω.
+
+    GRO, TWD et TREX n'en dépendent pas : GRO est un maximum cumulé, TWD son
+    écart au signal, TREX un comptage de jours. Documenter le contraire, ou
+    laisser croire que la fenêtre les change, induirait en erreur sur
+    l'interprétation des résultats.
+    """
+
+    print("\nRôle de la fenêtre glissante")
+
+    session = charger()
+
+    sans_fenetre = [nom for nom in ui._INDICATEURS_ECOPHYSIO
+                    if nom not in ui._ECOPHYSIO_AVEC_FENETRE]
+
+    courte, _ = ui._calculer_ecophysio(
+        session, list(ui._INDICATEURS_ECOPHYSIO), jours_fenetre=20
+    )
+    longue, _ = ui._calculer_ecophysio(
+        session, list(ui._INDICATEURS_ECOPHYSIO), jours_fenetre=90
+    )
+
+    for nom in sans_fenetre:
+        verifier(
+            f"{nom} est insensible à la fenêtre",
+            courte[nom].equals(longue[nom]),
+        )
+
+    for nom in ui._ECOPHYSIO_AVEC_FENETRE:
+        verifier(
+            f"{nom} change bien avec la fenêtre",
+            not courte[nom].equals(longue[nom]),
+        )
+
+    # Une fenêtre large lisse : l'écart-type doit diminuer. C'est ce que dit
+    # la note affichée sous le curseur, et c'est vérifiable.
+    for nom in ui._ECOPHYSIO_AVEC_FENETRE:
+        verifier(
+            f"une fenêtre large lisse {nom}",
+            longue[nom].std() < courte[nom].std(),
+            f"écart-type {courte[nom].std():.3g} à 20 j "
+            f"contre {longue[nom].std():.3g} à 90 j",
+        )
+
+
+def test_definitions_des_indicateurs():
+    """
+    Le tableau des définitions doit couvrir tous les indicateurs du menu,
+    avec leur unité, et signaler ceux que la fenêtre commande.
+    """
+
+    print("\nDéfinitions des indicateurs écophysiologiques")
+
+    html = ui._tableau_des_indicateurs().value
+
+    absents = [nom for nom in ui._INDICATEURS_ECOPHYSIO
+               if f"<code>{nom}</code>" not in html]
+
+    verifier(
+        "chaque indicateur du menu est documenté",
+        not absents,
+        f"absents : {absents}" if absents
+        else f"{len(ui._INDICATEURS_ECOPHYSIO)} indicateurs documentés",
+    )
+
+    verifier(
+        "l'unité de chacun est donnée",
+        all(unite in html for (_, _, unite, _, _)
+            in ui._INDICATEURS_ECOPHYSIO.values()),
+    )
+
+    verifier(
+        "la dépendance à la fenêtre est signalée",
+        html.count("dépend de la fenêtre") == len(ui._ECOPHYSIO_AVEC_FENETRE),
+        f"{html.count('dépend de la fenêtre')} mention(s) pour "
+        f"{len(ui._ECOPHYSIO_AVEC_FENETRE)} indicateur(s)",
+    )
+
+    verifier(
+        "la source est citée",
+        "Feuer" in html and "pce.15604" in html,
+    )
+
+
+def test_fenetre_trop_longue():
+    """
+    Une fenêtre plus longue que la série doit donner un message clair, pas
+    une erreur de scipy.
+    """
+
+    print("\nFenêtre plus longue que la série")
+
+    index = pd.date_range("2025-06-01", periods=96 * 20, freq="15min")
+
+    courte = pd.DataFrame(
+        {"capteur": np.linspace(0, 100, len(index))}, index=index
+    )
+
+    session = ui.demarrer()
+    session.dataset = DendroDataset.from_dataframe(courte)
+    session.colonne = "capteur"
+
+    table, refus = ui._calculer_ecophysio(
+        session, ["GRO", "GRO_rate"], jours_fenetre=45
+    )
+
+    verifier(
+        "la vitesse est écartée et GRO reste calculé",
+        list(table.columns) == ["GRO"] and len(refus) == 1,
+        refus[0] if refus else "aucun refus",
+    )
+
+
+def test_parcours_complet():
+    """
+    Les huit panneaux doivent s'enchaîner sans erreur, jusqu'à l'export.
+    """
+
+    print("\nParcours complet des huit panneaux")
+
+    import tempfile
+
+    session = charger()
+    session.date_debut = pd.Timestamp("2025-06-01")
+    session.date_fin = pd.Timestamp("2025-11-30")
+
+    panneau = ui.panneau_nettoyage(session)
+
+    for curseur in descendre(panneau, widgets.FloatSlider):
+        curseur.value = 40
+
+    cliquer(bouton(panneau, "Détecter"))
+    cliquer(bouton(panneau, "Nettoyer"))
+
+    cliquer(bouton(ui.panneau_indicateurs(session), "Calculer"))
+    cliquer(bouton(ui.panneau_ecophysio(session), "Calculer"))
+    cliquer(bouton(ui.panneau_lissage(session), "Ajuster"))
+
+    verifier("le modèle GAM est ajusté", session.ajustement is not None)
+
+    cliquer(bouton(ui.panneau_croissance(session), "Calculer"))
+
+    verifier(
+        "les dates de croissance sont trouvées",
+        session.dates_croissance is not None,
+        str(session.dates_croissance),
+    )
+
+    with tempfile.TemporaryDirectory() as dossier:
+
+        panneau = ui.panneau_export(session)
+
+        for champ in descendre(panneau, widgets.Text):
+            if "Dossier" in champ.description:
+                champ.value = dossier
+
+        for case in descendre(panneau, widgets.Checkbox):
+            case.value = True
+
+        cliquer(bouton(panneau, "Exporter"))
+
+        ecrits = sorted(p.name for p in Path(dossier).iterdir())
+
+        verifier(
+            "les indicateurs écophysiologiques sont exportés",
+            any("ecophysiologie" in nom for nom in ecrits),
+            f"{len(ecrits)} fichier(s)",
+        )
+
+
+# ---------------------------------------------------------------------------
+# Exécution
+# ---------------------------------------------------------------------------
+
+def principal():
+
+    if not FICHIER.is_file():
+        print(f"Fichier de test absent : {FICHIER}")
+        print("Les tests ont besoin de ce jeu de données.")
+        return 1
+
+    print(f"Tests de l'outil dendrométrique — jeu de données {FICHIER.name}")
+
+    for test in (
+        test_pas_de_temps,
+        test_actualisation_capteurs,
+        test_accord_detection_nettoyage,
+        test_seuil_permanent_operant,
+        test_etalement_desactive,
+        test_choix_des_variables,
+        test_variables_de_cycle_et_decalage,
+        test_signe_du_decalage,
+        test_effet_du_decalage_affiche,
+        test_definitions_affichees,
+        test_vue_densemble_des_sauts,
+        test_canevas_et_non_figure,
+        test_figures_interactives,
+        test_invalidation_apres_nettoyage,
+        test_indicateurs_ecophysiologiques,
+        test_role_de_la_fenetre,
+        test_definitions_des_indicateurs,
+        test_fenetre_trop_longue,
+        test_parcours_complet,
+    ):
+        test()
+
+    echecs = [nom for nom, ok in _resultats if not ok]
+
+    print()
+    print("-" * 70)
+
+    if echecs:
+        print(f"{len(echecs)} échec(s) sur {len(_resultats)} vérifications :")
+        for nom in echecs:
+            print(f"  - {nom}")
+        return 1
+
+    print(f"Les {len(_resultats)} vérifications passent.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(principal())

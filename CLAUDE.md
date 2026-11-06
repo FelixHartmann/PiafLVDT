@@ -1,0 +1,389 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+Outil d'analyse de séries dendrométriques LVDT (dendromètres sur troncs d'arbres) :
+nettoyage du signal, indicateurs journaliers, lissage, détection des dates de
+début et de fin de croissance. Issu d'un stage ; destiné à une équipe
+biologique non programmeuse.
+
+Le code, les docstrings et l'interface sont en français (sauf `dendro.py`, voir
+plus bas). Garder cette langue dans les ajouts.
+
+## Environnement et commandes
+
+Pas de packaging, pas de `pyproject.toml`, pas de suite de tests, pas de dépôt
+git. Les modules sont des fichiers plats importés par leur nom nu
+(`from DendroDataset import DendroDataset`), ce qui impose de travailler
+**depuis `code/lvdt/`** ou d'ajouter ce dossier au `sys.path`.
+
+```bash
+# Depuis la racine du projet
+python3.13 -m venv .venv && source .venv/bin/activate
+python -m pip install -r requirements.txt
+python -m ipykernel install --user --name dendro --display-name "Python (dendro)"
+
+# Vérifier l'installation
+python -c "import numpy, pandas, matplotlib, scipy, pygam, csaps, sklearn, statsmodels, openpyxl, ipywidgets; print('OK')"
+cd code/lvdt && python -c "from DendroDataset import DendroDataset; print('Modules OK')"
+
+# Lancer l'outil
+jupyter lab   # puis code/lvdt/Analyse_dendrometrique.ipynb, kernel « Python (dendro) », Run All Cells
+
+# Lancer les tests (depuis code/lvdt)
+python tests_outil.py
+```
+
+Un environnement conda `dendro` existe déjà sur le poste de Cyril :
+`/home/cyril/miniforge3/envs/dendro/bin/python` (Python 3.13, toutes les
+dépendances). Le `python3` du système est en 3.14, que le projet proscrit.
+
+Contraintes de versions, non décoratives : **Python 3.12 ou 3.13** (`csaps` ne
+déclare pas 3.14) et **`scipy<1.17`** (pyGAM 0.12 refuse de s'installer
+au-delà).
+
+`code/lvdt/tests_outil.py` est la suite de tests du projet : du Python
+ordinaire, sans pytest, qui enchaîne les huit panneaux sur
+`data/dendro_pechers.csv` et affiche une ligne par vérification. Elle couvre
+ce qui s'est déjà cassé en silence (pas de temps déduit, accord
+détection/nettoyage, effet des seuils, choix des variables, propriétés des
+indicateurs écophysiologiques). **La lancer après toute modification.** Pour
+une vérification visuelle, exécuter en plus le notebook d'équipe de bout en
+bout.
+
+## Architecture
+
+Trois couches, du bas vers le haut.
+
+**1. `dendro.py` — code tiers, à ne pas réécrire.** Implémentation de référence
+des indicateurs du papier Feuer et al. 2025 (*Plant, Cell & Environment*,
+doi:10.1111/pce.15604) : `trend`, `GRO`, `TWD`, `TREX`, `omega`, `GRO_rate`,
+`rolling_*_slope`, `increasing_GRO`, `df_all`. Opère sur **une seule série**
+(`pd.Series` à index temporel), en anglais, resample interne. Modifier ce
+fichier fait diverger les résultats de la publication : préférer un wrapper.
+
+**2. Les modules métier**, un par étape de la chaîne, indépendants de la classe
+façade et recevant des DataFrames / Series :
+
+| Module | Rôle |
+|---|---|
+| `io_utils.py` | lecture tolérante (encodages, séparateurs), détection de la colonne de dates, mise en index |
+| `preprocessing.py` | sauts d'aiguille transitoires et permanents (détection, seuils, correction), `fix_time_index` |
+| `conversion.py` | rayon/circonférence → diamètre, unités → µm |
+| `analysis.py` | valeurs journalières, semi-journalières, midi-à-midi, métriques du cycle journalier, SRI |
+| `spline.py`, `csaps` / `choix_smooth.py` | lissage par spline et choix du paramètre |
+| `gcv_pygam.py` | lissage GAM (pyGAM) et sélection par GCV |
+| `Savitzky_Golay.py`, `choix_de_fenetres.py` | lissage savgol et choix de la fenêtre (`find_knee`) |
+| `growth.py` | dates de début/fin de croissance, normalisation, export |
+| `freezing.py` | épisode de gel |
+| `plot_utils.py`, `export_utils.py` | figures et écriture CSV |
+
+**3. `DendroDataset.py` — la façade.** Porte le DataFrame multi-capteurs
+(`self.data`), l'original (`self.original_data`), les NaN d'origine
+(`self.na_flags`), et expose ~60 méthodes qui ne sont pour l'essentiel que des
+wrappers délégant aux modules ci-dessus. C'est le point d'entrée de l'API.
+
+**Le pont entre les deux modèles de données** est `get_series(column)` : il
+fabrique un objet `dendro` pour une colonne et le mémorise dans
+`self._dendro_cache`. Toutes les méthodes d'indicateurs (`TREX`, `GRO`, `TWD`,
+`omega`, `df_all`…) passent par là.
+
+**4. `dendro_ui.py` + `Analyse_dendrometrique.ipynb` — la couche équipe.** Le
+notebook ne contient aucun code visible : huit cellules appelant
+`ui.panneau_*(session)`. Un unique objet `Session` porte l'état partagé entre
+les panneaux (chemin, dataset, colonne, fenêtre de dates, indicateurs, cycle,
+écophysiologie, série normalisée, ajustement GAM, dates de croissance). Chaque
+panneau suit le même motif — réglages, bouton, zone de sortie — et appelle
+`_verifier(session, sortie, etape)` pour refuser poliment de tourner si une
+étape amont manque. Les huit étapes : fichier → capteur et période →
+nettoyage → indicateurs journaliers → **indicateurs écophysiologiques** →
+lissage GAM → taux de croissance et dates → export.
+
+Renuméroter un panneau demande de toucher trois endroits : le titre passé à
+`_panneau`, les renvois « panneau N » dans les messages, et les cellules
+markdown du notebook.
+
+**Graphiques interactifs : le cycle de vie des figures n'est pas le même
+selon le rendu.** `_activer_affichage()` tente `%matplotlib widget` (ipympl)
+et retombe sur `inline` si ipympl manque ; le résultat est dans `_INTERACTIF`.
+Les figures restent des figures matplotlib ordinaires, aucun code de tracé n'a
+changé.
+
+En rendu interactif, **afficher `figure.canvas`, jamais `figure`**.
+`display(figure)` n'émet qu'un `image/png` : le graphique apparaît, mais fixe,
+sans barre d'outils et sans erreur pour l'expliquer.
+`display(figure.canvas)` émet
+`application/vnd.jupyter.widget-view+json`, la vue interactive. Les deux se
+ressemblent à l'écran tant qu'on ne cherche pas la barre d'outils, et c'est ce
+seul appel qui a rendu inertes tous les graphiques de l'outil alors qu'ipympl
+fonctionnait parfaitement par ailleurs. Piège de diagnostic associé : avec le
+rendu widget, une figure non fermée est **réaffichée automatiquement en fin de
+cellule**, cette fois en version interactive — on croit donc que `display`
+a fonctionné alors que le graphique interactif vient de l'affichage
+automatique.
+
+En rendu interactif, **ne pas fermer une figure après l'avoir affichée** :
+`plt.close()` détruit son canevas et elle se fige en image. Vérifié en
+exécutant un vrai noyau : avec `plt.close()`, la sortie ne contient plus que
+`image/png` ; sans, elle contient
+`application/vnd.jupyter.widget-view+json`. `_afficher_figure` ne ferme donc
+que dans la branche `inline`, et note les figures interactives dans
+`_FIGURES_AFFICHEES`, indexé **par zone de sortie**. `_executer` appelle
+`_fermer_figures(sortie)` juste après `clear_output`, ce qui libère les
+canevas du calcul précédent de ce panneau. L'indexation par sortie est
+nécessaire : un `plt.close("all")` éteindrait aussi les figures que les autres
+panneaux affichent encore.
+
+Piège pour tester cela : **un numéro de figure est réattribué** à la figure
+suivante dès qu'une figure est fermée, donc `plt.fignum_exists(f.number)`
+redevient vrai pour une *autre* figure. Comparer les identités, comme le fait
+`figures_vivantes()` dans la suite de tests.
+
+Hors notebook, `_INTERACTIF` vaut False : la suite de tests emprunte donc la
+branche du rendu fixe, et force le mode interactif là où elle doit l'éprouver.
+
+**Un panneau = une liste de variables, un bouton, un tableau.** Le panneau 4 a
+d'abord exposé deux listes, une par fonction de calcul
+(`compute_daily_values` et `compute_daily_cycle_metrics`). C'était un
+découpage d'implémentation remonté dans l'interface, et il a été jugé
+incompréhensible en relecture. Les deux listes se recouvraient de surcroît :
+`R_min`, `R_max` et `Amplitude` du cycle sont **les mêmes valeurs** que `min`,
+`max` et `amplitude` des statistiques, les deux fonctions groupant par jour
+calendaire. Seuls le déphasage et l'écart début-fin de journée étaient propres
+au cycle. Ne pas réintroduire une liste par fonction appelée.
+
+**La fenêtre du panneau 5 ne commande que deux indicateurs sur cinq**, et pas
+de la même manière. Pour `GRO_rate`, c'est la longueur du filtre de
+Savitzky-Golay (`window_length = points_per_day × jours`, `polyorder=1`,
+`deriv=1`) : la vitesse est la pente d'une droite ajustée sur cette durée.
+Pour `omega`, c'est la largeur de la fenêtre glissante centrée sur les valeurs
+journalières. **GRO, TWD et TREX n'en dépendent pas** — un test le vérifie en
+comparant les séries calculées à 20 et à 90 jours. Ne pas laisser entendre le
+contraire dans l'interface : `_ECOPHYSIO_AVEC_FENETRE` est dérivé du
+catalogue et sert à écrire la note affichée sous le curseur.
+
+`_INDICATEURS_ECOPHYSIO` est la source unique du panneau 5, sur le même
+principe que `_VARIABLES_JOURNALIERES` pour le panneau 4 : nom de colonne →
+(libellé, mode de calcul, unité, produit au pas journalier, dépend de la
+fenêtre). Le menu, le tableau de définitions replié, la note sur la fenêtre et
+le réalignement des indicateurs journaliers en découlent tous.
+
+`_VARIABLES_JOURNALIERES` est la source unique du panneau 4 : nom de colonne →
+(libellé, mode de calcul, origine `"stats"` ou `"cycle"`). Le menu, le tableau
+de définitions replié dans le panneau, les étiquettes d'axes (`_ETIQUETTES`)
+et le choix des fonctions à appeler en découlent tous. Ajouter une variable se
+fait donc en une seule entrée ; la documenter ailleurs la ferait dériver.
+
+Les variables d'origine `"cycle"` se calculent de minuit à minuit : elles ne
+sont alignables sur les statistiques que si le décalage horaire est nul.
+Sinon le panneau les écarte et le dit, plutôt que produire une jointure
+trouée. Tout tient dans `session.indicateurs` : il n'y a plus de
+`session.cycle` ni d'export séparé du cycle.
+
+**Agrégations retirées du panneau 4, octobre 2026.** Les modes
+semi-journalier (12 h) et midi à midi ont été retirés de l'interface à la
+demande du responsable, qui y reviendra si le besoin se présente. Le panneau
+ne calcule plus que des journées de 24 h, avec une heure de début réglable
+qui couvre le cas midi à midi (curseur sur 12). `compute_semidaily_values` et
+`compute_noon_noon_values` **restent** dans `analysis.py` et dans la façade :
+ne pas les supprimer, les réexposer suffira.
+
+**Signe de `shift` dans `compute_daily_values`, corrigé en octobre 2026.**
+L'offset passé à `resample` valait `-shift`, si bien que la journée commençait
+à `24 - shift` heures : `shift=6` donnait des fenêtres de 18 h à 18 h,
+étiquetées sur la veille. Le défaut était invisible parce que le seul appel du
+projet est `compute_noon_noon_values`, qui utilise `shift=12` — à midi les
+deux conventions coïncident. `shift` vaut désormais l'heure de début, de 0 à
+23, et la suite de tests le vérifie pour six valeurs. Ne pas réintroduire le
+signe négatif.
+
+Le curseur correspondant s'intitule « La journée commence à » et non
+« Décalage », et le panneau affiche sous lui, en direct, la fenêtre obtenue
+plus la liste des variables recalculées et des variables indisponibles. Ce
+texte est produit par `_decrire_decalage`, depuis `_VARIABLES_JOURNALIERES` :
+il n'y a pas de liste de variables à tenir à jour en double.
+
+Toute méthode ajoutée à `DendroDataset` et destinée à l'équipe doit être
+exposée par un panneau, sinon elle est inaccessible depuis le notebook.
+
+## Pièges à connaître
+
+**Cache dendro et nettoyage.** Après toute modification de `self.data`, il faut
+appeler `self._invalidate_dendro_cache()`. Sans cela, `GRO`/`TWD`/`TREX`
+restent calculés sur la série d'avant le nettoyage, silencieusement. C'est fait
+dans les méthodes existantes ; le reproduire dans toute nouvelle méthode qui
+touche `self.data`.
+
+**Double conversion.** `DendroDataset.__init__` convertit déjà en diamètre et
+en µm. `get_series` force donc `units="um", metric="diameter"` et n'accepte
+plus de paramètre d'unité, justement pour qu'on ne puisse pas y propager les
+unités de l'utilisateur et appliquer la conversion deux fois. Règle générale :
+toute reconversion repart de `self.raw_data` (le DataFrame avant conversion,
+conservé par `__init__`), jamais de `self.data` qui est déjà converti. C'est
+ainsi que l'interface reconstruisait le dataset sur `data` déjà converti par
+`load`, ce qui plaçait la série hors échelle d'un facteur 1000.
+
+**`points_per_day` se déduit des données**, via `io_utils.deduce_points_per_day`
+appelée par `DendroDataset.__init__` quand l'argument vaut `None` (le cas par
+défaut). Ce nombre sert d'unité aux fenêtres glissantes et met les dérivées à
+l'échelle du jour : la valeur fixe de 96 qui précédait rendait les vitesses
+deux fois trop grandes sur `data/450_O70_CH_2024_et_2025.xlsx`, qui est au pas
+de 30 minutes. Ne pas revenir à une constante. Noter que `dendro`, lui, garde
+son défaut de 48 — mais `get_series` lui passe toujours la valeur de la façade.
+
+**Unités des fichiers et conversion.** Les mesures sont généralement en µm
+(`Increment_µM`, et les valeurs de `dendro_pechers.csv` vont de 0 à ~3000 sur
+une saison). `DendroDataset` convertit donc en µm et son unité par défaut est
+`'um'` : sur ces fichiers la conversion est l'identité. L'unité du fichier se
+déclare à l'étape 1 du notebook, et la conversion est appliquée une seule
+fois, sur le brut. GRO, TWD et la vitesse de croissance héritent de l'unité
+du fichier ; d'où les libellés « unité du fichier » dans l'interface, plutôt
+qu'une unité affirmée à tort.
+
+**La normalisation est requise par l'étape 6.**
+`get_dates_of_growth_start_and_stop_pygam` compare `y_pred` à `stop_threshold`
+(0.95 par défaut), une fraction de 1 : cela n'a de sens que sur une série
+divisée par son maximum (`normalize_daily_series`). Décocher la normalisation à
+l'étape 5 rend les dates de fin absurdes.
+
+**Artefact de bord du GAM.** Le début de croissance détecté est le premier jour
+où la dérivée dépasse `start_threshold`. Si la fenêtre d'analyse a été tronquée
+(retrait de la période de gel par exemple), `DOY_start_min` ne filtre plus rien
+et le « début » détecté n'est que le premier jour disponible, où la dérivée du
+GAM est peu fiable. D'où `edge_margin_days`, qui écarte les premiers jours de
+la fenêtre réellement disponible. Le panneau 6 avertit quand le début tombe sur
+le premier jour analysé. Conseil à l'utilisateur : garder la fenêtre large à
+l'étape 2.
+
+**Les fichiers de mesures sont sales, et `io_utils` compense.** CSV à
+séparateur `;` et décimale `,`, en-têtes partiellement vides
+(`;Temps;;Temperature;;;Increment_microns;;`), colonne d'index incrémentale en
+tête, encodages variables. `read_csv_safe` essaie utf-8, cp1252, latin1,
+ISO-8859-1 ; `prepare_dataframe` supprime les colonnes purement incrémentales,
+détecte la colonne de dates par score de parsing (seuil 0,8) et la met en
+index ; `convert_numeric_string_columns` convertit les colonnes texte à ≥80 %
+numériques. `DendroDataset.load` et `prepare_dataframe` impriment beaucoup de
+diagnostics — c'est volontaire mais verbeux.
+
+**Le sélecteur de fichiers dépend de l'arborescence.**
+`_dossiers_par_defaut()` dans `dendro_ui.py` remonte trois niveaux depuis le
+fichier (`Path(__file__).parent.parent.parent`) pour trouver `data/`, `data2/`
+et `data_fruitiers/`. Déplacer `dendro_ui.py` casse le panneau 1 sans erreur
+explicite.
+
+**La liste des capteurs s'actualise au chargement, par notification.** Quand
+le bouton « Charger » du panneau 1 réussit, `session.notifier_nouveau_fichier()`
+exécute les écouteurs inscrits par `session.ecouter_nouveau_fichier(cle,
+callback)`. Le panneau 2 est inscrit sous la clé `« capteurs »` : il actualise
+sa liste de capteurs et remet la fenêtre de dates à l'étendue réelle du
+fichier. La clé remplace l'écouteur à chaque exécution de la cellule du
+panneau — relancer la cellule n'accumule donc pas d'écouteurs sur des widgets
+morts. Ajouter un panneau qui doit réagir au chargement d'un fichier passe par
+ce même mécanisme, avec sa propre clé.
+
+**Lissage : seul le GAM est exposé.** L'interface n'utilise que
+`evaluate_gcv_pygam2`. Les branches spline (`csaps`) et Savitzky–Golay existent
+dans l'API et les notebooks d'exploration, mais pas dans le notebook d'équipe.
+
+**Seuils de nettoyage : détection et correction doivent rester soudées.**
+`detect_permanent_shifts_only` délègue à `remove_permanent_needle_shifts` sur
+une copie du tableau, précisément pour qu'elles ne puissent plus diverger.
+L'ancienne version refaisait le test avec ses propres seuils codés en dur (20
+et 10) et sans vérifier que le saut était permanent : elle annonçait des
+dizaines de sauts que « Nettoyer » laissait intacts. Ne pas réintroduire de
+logique de détection séparée.
+
+Dans `remove_permanent_needle_shifts`, le verrou d'examen d'un écart est
+`min(min_one_step_shift, min_two_steps_shift)`, et non `min_two_steps_shift`
+seul : sinon le seuil « un pas » est inopérant pour toute valeur inférieure à
+celle du seuil « deux pas ». Avec les valeurs par défaut (70 et 35) le verrou
+vaut 35 dans les deux cas, donc le comportement par défaut est inchangé — la
+suite de tests le vérifie en comparant les sorties.
+
+**La branche « étalement » est désactivée, octobre 2026.** Elle corrigeait un
+saut réparti sur deux pas de temps dès que *chacun* atteignait
+`min_two_steps_shift`. Sur `data/dendro_pechers.csv`, elle se déclenchait en
+période de gel : la réhydratation matinale après une nuit de gel fait remonter
+le tronc de plusieurs dizaines de microns en deux pas, ce que l'algorithme ne
+distingue pas d'une marche instrumentale. Le 1er janvier 2026 elle corrigeait
+**10 des 12 capteurs à la même heure** — or un saut d'aiguille est un défaut
+mécanique d'un capteur et ne peut pas en toucher dix simultanément. La
+désactiver fait passer le total de 114 à 55 corrections, et cet épisode de 10
+capteurs à 4.
+
+`min_two_steps_shift=None` désactive la branche, et c'est le défaut de
+`remove_permanent_needle_shifts`, de `clean_lvdt_data` et de
+`DendroDataset.clean`. **Le code de la branche est conservé** à la demande du
+responsable : lui passer un nombre la réactive. Ne pas le supprimer.
+
+Effet de bord utile : les amplitudes rapportées ne peuvent plus être
+inférieures au seuil réglé. L'étalement rapportait chaque demi-saut, si bien
+qu'un seuil de 33 produisait des corrections affichées à −21 ou 19, ce qui
+paraissait incohérent.
+
+**Il reste des détections simultanées sur plusieurs capteurs** (6 le 30 juin,
+5 le 1er août, 4 le 1er janvier) : le critère transverse — refuser un écart
+détecté à la même heure sur plusieurs capteurs — a été évoqué et remis à plus
+tard. Le fichier contient tous les capteurs, l'information est disponible.
+
+**« Détecter » produit deux niveaux de lecture, dans cet ordre.** D'abord
+`plot_shift_overview` : la série entière avec chaque saut encadré et numéroté,
+pour situer les sauts dans la saison. Ensuite `plot_detected_shifts` : un zoom
+par saut, limité par le curseur « Zones à montrer ». **Les numéros doivent
+rester alignés** — `plot_detected_shifts` numérote avec un `enumerate` sur
+*toutes* les zones et coupe ensuite, pas l'inverse, sinon les numéros des
+zooms ne renvoient plus aux bonnes boîtes. Les zones au-delà du curseur sont
+encadrées en pointillé plutôt qu'en trait plein.
+
+**Deux repères par saut, parce qu'il y a deux échelles de lecture**, et c'est
+le point à ne pas simplifier. Un **marqueur** triangulaire, tracé avec
+`offset_copy(..., units="points")`, donc décalé en coordonnées d'écran : il
+garde sa taille et sa position relative à tous les niveaux de zoom, et c'est
+lui qui rend les sauts repérables sur la série entière. Une **boîte serrée**,
+à deux pas d'échantillonnage de part et d'autre du saut (une heure pour du
+15 min), en coordonnées de données : quasi invisible de loin, elle délimite
+précisément le saut dès qu'on zoome.
+
+Une seule boîte large ne peut pas faire les deux : large en coordonnées de
+données, elle reste large en zoomant, ses bords sortent de l'écran et il ne
+reste rien à voir — c'est le défaut qu'avait la première version. Deux boîtes
+auraient le même travers. Pour une zone fusionnée, la boîte couvre tous les
+sauts qu'elle réunit, pas seulement celui qui porte l'horodatage.
+
+La hauteur se mesure sur la fenêtre serrée, jamais sur la fenêtre de contexte
+des zones, qui court sur dix jours : en pleine croissance elle donnerait des
+boîtes de plusieurs centaines de microns encadrant la croissance et non le
+saut. Des tests vérifient la largeur (quatre pas exactement pour une zone non
+fusionnée) et la hauteur (sous le quart de l'amplitude de la série).
+
+**Il n'y a pas de seuil de nettoyage automatique, et c'est volontaire.** Les
+règles testées sur les douze séries de `dendro_pechers.csv` retiraient entre
+0 % et 51 % de la variation saisonnière selon le capteur : aucune n'est
+publiable. Le panneau donne à la place les éléments pour choisir — plus grand
+écart présent dans la série, quantiles hauts, et après coup la part de
+variation retirée par les corrections. `estimate_shift_threshold` renvoie ces
+repères (un dict), pas un seuil.
+
+## Notebooks
+
+- `Analyse_dendrometrique.ipynb` — **le notebook d'équipe**, celui à maintenir.
+- `analyse_placette_d_troncais.ipynb` — démonstration pas à pas du pipeline
+  pyGAM sur la placette D ; utile pour comprendre l'enchaînement réel.
+
+`notebook_final_DendroDataset_complet.ipynb` et `test copy.ipynb` ont été
+supprimés en octobre 2026 : le premier était périmé (il appelait
+`dataset.summary()` et importait `dendro_dataset_extension`, qui n'existent ni
+l'un ni l'autre), le second était un brouillon de 5 Mo. Les deux restent dans
+`../../resultats_ikram.zip` si besoin.
+
+## Documentation existante
+
+- `GUIDE_INSTALLATION_ENVIRONNEMENT.md` — installation, variante conda,
+  vérifications, lancement des tests. À mettre à jour si les dépendances
+  changent.
+- `Documentation_outil_python_dendrometrie.docx` — documentation utilisateur en
+  18 sections (architecture, usage de `DendroDataset`, workflow conseillé,
+  dépannage, référence rapide des appels). Écrite pour l'équipe biologique.
+  **Antérieure aux corrections d'octobre 2026** : elle ne décrit ni le panneau
+  des indicateurs écophysiologiques, ni la déduction du pas de temps, ni le
+  nouveau comportement des seuils de nettoyage. À reprendre avant diffusion.

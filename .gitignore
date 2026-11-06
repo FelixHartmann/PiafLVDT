@@ -1,0 +1,19 @@
+# Caches Python
+__pycache__/
+*.py[cod]
+
+# Jupyter
+.ipynb_checkpoints/
+.virtual_documents/
+
+# Sorties produites par l'outil (panneau 8) : résultats régénérables
+code/lvdt/resultats/
+resultats/
+
+# Environnements virtuels locaux
+.venv/
+venv/
+
+# Fichiers temporaires de bureau
+.DS_Store
+*~

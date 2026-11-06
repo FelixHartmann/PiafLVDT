@@ -1,0 +1,37 @@
+# Environnement Python pour l'outil d'analyse dendrométrique
+# Installation principale :
+#   python -m pip install -r requirements.txt
+#
+# Le projet utilise également les modules locaux du dossier du projet
+# (DendroDataset.py, dendro_ui.py et les modules d'analyse).
+#
+# Python 3.12 ou 3.13. Éviter 3.14 : csaps ne déclare pas encore ce support.
+#
+# La borne sur scipy n'est pas décorative : pyGAM 0.12 exige scipy < 1.17 et
+# refuse de s'installer au-delà.
+
+numpy
+pandas
+scipy<1.17
+matplotlib
+
+# Modèles et lissage
+pygam
+csaps
+
+# Requis par gcv_pygam.py, choix_smooth.py et choix_de_fenetres.py
+scikit-learn
+statsmodels
+
+# Lecture de fichiers
+openpyxl
+
+# Notebook et interface interactive
+jupyterlab
+notebook
+ipykernel
+ipywidgets
+
+# Graphiques interactifs : zoom, déplacement, retour à la vue initiale.
+# Sans ipympl, l'outil fonctionne mais les graphiques sont des images fixes.
+ipympl
