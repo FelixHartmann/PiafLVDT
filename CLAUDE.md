@@ -85,6 +85,7 @@ façade et recevant des DataFrames / Series :
 | `growth.py` | dates de début/fin de croissance, normalisation, export |
 | `freezing.py` | épisode de gel |
 | `series.py` | `Serie` et `Session` : ce qu'est une série, et les trois listes. **Aucune interface** — partagé par le notebook et l'application web |
+| `indicateurs.py` | les catalogues (`VARIABLES_JOURNALIERES`, `INDICATEURS_ECOPHYSIO`, `ETIQUETTES`) et leur calcul (`calculer_journaliers`, `calculer_ecophysio`). **Aucune interface**, partagé lui aussi |
 | `plot_utils.py`, `export_utils.py` | figures matplotlib (notebook) et écriture CSV |
 | `plot_plotly.py` | les mêmes figures en Plotly, pour l'application web |
 
@@ -249,17 +250,28 @@ comparant les séries calculées à 20 et à 90 jours. Ne pas laisser entendre l
 contraire dans l'interface : `_ECOPHYSIO_AVEC_FENETRE` est dérivé du
 catalogue et sert à écrire la note affichée sous le curseur.
 
-`_INDICATEURS_ECOPHYSIO` est la source unique du panneau 5, sur le même
-principe que `_VARIABLES_JOURNALIERES` pour le panneau 4 : nom de colonne →
-(libellé, mode de calcul, unité, produit au pas journalier, dépend de la
-fenêtre). Le menu, le tableau de définitions replié, la note sur la fenêtre et
-le réalignement des indicateurs journaliers en découlent tous.
+**Les catalogues vivent dans `indicateurs.py`**, pas dans `dendro_ui.py`, et
+les deux interfaces les partagent. `dendro_ui.py` les réimporte sous leurs
+anciens noms privés (`_VARIABLES_JOURNALIERES`…), de sorte que le reste de
+ce fichier est inchangé.
 
-`_VARIABLES_JOURNALIERES` est la source unique du panneau 4 : nom de colonne →
-(libellé, mode de calcul, origine `"stats"` ou `"cycle"`). Le menu, le tableau
-de définitions replié dans le panneau, les étiquettes d'axes (`_ETIQUETTES`)
-et le choix des fonctions à appeler en découlent tous. Ajouter une variable se
-fait donc en une seule entrée ; la documenter ailleurs la ferait dériver.
+`INDICATEURS_ECOPHYSIO` est la source unique du panneau 5 et de l'étape 5,
+sur le même principe que `VARIABLES_JOURNALIERES` pour le panneau 4 : nom de
+colonne → (libellé, mode de calcul, unité, produit au pas journalier, dépend
+de la fenêtre). Le menu, le tableau de définitions replié, la note sur la
+fenêtre et le réalignement des indicateurs journaliers en découlent tous.
+
+`VARIABLES_JOURNALIERES` est la source unique du panneau 4 et de l'étape 4 :
+nom de colonne → (libellé, mode de calcul, origine `"stats"` ou `"cycle"`).
+Le menu, le tableau de définitions, les étiquettes d'axes (`ETIQUETTES`) et
+le choix des fonctions à appeler en découlent tous. Ajouter une variable se
+fait donc en une seule entrée, pour les **deux** interfaces ; la documenter
+ailleurs la ferait dériver.
+
+Le calcul du tableau journalier est lui aussi partagé :
+`indicateurs.calculer_journaliers`, appelé par le panneau 4 du notebook comme
+par l'étape 4 de l'application. Un test compare les objets des deux côtés —
+une source unique recopiée n'est plus une source unique.
 
 Les variables d'origine `"cycle"` se calculent de minuit à minuit : elles ne
 sont alignables sur les statistiques que si le décalage horaire est nul.
@@ -371,9 +383,18 @@ tests écrit directement son état d'édition
 transmet. Et les objets widgets d'une exécution ne commandent plus rien à la
 suivante : il faut les relire après chaque `at.run()`.
 
-**Étapes écrites à ce jour : 1 à 3.** Les étapes 4 à 8 affichent un message
-qui dit franchement qu'elles sont à écrire et renvoie au notebook. Ne pas
-les laisser faire semblant de fonctionner.
+**Les huit étapes sont écrites.** L'export y propose une archive à
+télécharger en plus de l'écriture dans un dossier : ce n'est pas du confort,
+c'est ce qui le rendra utilisable une fois l'application sur un serveur, où
+le dossier serait celui du serveur.
+
+**Les catalogues et les calculs sont partagés, pas recopiés.**
+`indicateurs.py` porte `VARIABLES_JOURNALIERES`, `INDICATEURS_ECOPHYSIO`,
+`ETIQUETTES`, `calculer_journaliers` et `calculer_ecophysio` ; `dendro_ui.py`
+les réimporte sous leurs anciens noms privés, de sorte que le notebook et sa
+suite de tests ne voient aucune différence. Un test vérifie que ce sont bien
+les **mêmes objets** des deux côtés : une source unique recopiée n'est plus
+une source unique.
 
 ## Pièges à connaître
 

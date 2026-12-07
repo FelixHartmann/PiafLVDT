@@ -98,9 +98,9 @@ Les graphiques sont en Plotly : zoom au rectangle, double-clic pour revenir à
 la vue d'ensemble, survol qui donne la valeur de toutes les séries à la même
 date, et clic sur la légende pour masquer une courbe.
 
-> **État d'avancement.** Les étapes 1 à 3 — données, séries et période,
-> nettoyage — sont opérationnelles. Les étapes 4 à 8 restent à écrire et
-> l'annoncent clairement ; elles sont disponibles dans le notebook.
+Les huit étapes sont opérationnelles. L'export propose en plus une **archive
+à télécharger**, en regard de l'écriture dans un dossier : sur un serveur, le
+dossier serait celui du serveur et l'équipe n'y aurait pas accès.
 
 ## Vérifier que l'outil fonctionne
 
@@ -139,6 +139,7 @@ Avant chaque commit, un coup d'œil à `git status --short` et
 | `code/lvdt/dendro_ui.py` | les huit panneaux du notebook |
 | `code/lvdt/DendroDataset.py` | l'API, point d'entrée du traitement |
 | `code/lvdt/series.py` | ce qu'est une série ; partagé par les deux interfaces |
+| `code/lvdt/indicateurs.py` | catalogues des variables et des indicateurs, et leur calcul ; partagés |
 | `code/lvdt/dendro.py` | indicateurs de Feuer et al. (2025), code tiers |
 | `code/lvdt/plot_utils.py` | figures matplotlib, pour le notebook |
 | `code/lvdt/plot_plotly.py` | figures Plotly, pour l'interface web |

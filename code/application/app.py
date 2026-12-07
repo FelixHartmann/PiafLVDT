@@ -33,7 +33,10 @@ import streamlit as st
 import barre_laterale
 import etat
 from amorce import DOSSIER_APPLICATION
-from etapes import e1_donnees, e2_series, e3_nettoyage
+from etapes import (
+    e1_donnees, e2_series, e3_nettoyage, e4_journaliers,
+    e5_ecophysio, e6_lissage, e7_croissance, e8_export,
+)
 
 
 LOGO = DOSSIER_APPLICATION / "static" / "logo_piaf.png"
@@ -62,45 +65,15 @@ st.markdown(
 )
 
 
-def _a_construire(numero, titre, resume):
-    """
-    Marque une étape encore à écrire, sans faire croire qu'elle fonctionne.
-    """
-
-    st.title(titre)
-    st.info(
-        f"**Étape {numero} en cours d'écriture.** {resume}\n\n"
-        "Elle reste disponible dans le notebook, qui fonctionne comme avant.",
-        icon=":material/construction:",
-    )
-
-
 PANNEAUX = {
     etat.ETAPES[0]: e1_donnees.afficher,
     etat.ETAPES[1]: e2_series.afficher,
     etat.ETAPES[2]: e3_nettoyage.afficher,
-    etat.ETAPES[3]: lambda: _a_construire(
-        4, "Indicateurs journaliers",
-        "Statistiques sur des fenêtres de 24 heures, calculées pour toutes "
-        "les séries analysées.",
-    ),
-    etat.ETAPES[4]: lambda: _a_construire(
-        5, "Indicateurs écophysiologiques",
-        "GRO, TWD, TREX, Ω et vitesse de croissance, d'après Feuer et al. "
-        "(2025).",
-    ),
-    etat.ETAPES[5]: lambda: _a_construire(
-        6, "Lissage GAM",
-        "Un modèle ajusté par série retenue, sur les médianes journalières.",
-    ),
-    etat.ETAPES[6]: lambda: _a_construire(
-        7, "Taux de croissance et dates",
-        "La dérivée du lissage, et les dates de début et de fin de saison.",
-    ),
-    etat.ETAPES[7]: lambda: _a_construire(
-        8, "Export",
-        "Un jeu de fichiers CSV par série retenue.",
-    ),
+    etat.ETAPES[3]: e4_journaliers.afficher,
+    etat.ETAPES[4]: e5_ecophysio.afficher,
+    etat.ETAPES[5]: e6_lissage.afficher,
+    etat.ETAPES[6]: e7_croissance.afficher,
+    etat.ETAPES[7]: e8_export.afficher,
 }
 
 

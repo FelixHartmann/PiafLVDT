@@ -505,23 +505,320 @@ def test_couleurs_stables():
              f"{avant} puis {apres}")
 
 
+def test_indicateurs_journaliers():
+    """
+    Le choix des variables doit commander le tableau, et le décalage horaire
+    doit écarter les grandeurs de cycle en le disant.
+
+    Les variables de cycle se calculent de minuit à minuit : les réunir avec
+    des statistiques décalées donnerait une jointure bancale, avec des trous
+    invisibles.
+    """
+
+    print("\nIndicateurs journaliers")
+
+    at = aller_a(charger(inspecter(demarrer())), "4 · Indicateurs journaliers")
+
+    at.multiselect[0].set_value(["median", "amplitude", "Dephasage"])
+
+    with silence():
+        at.run()
+        bouton(at, "Calculer").click().run()
+
+    sans_erreur(at, "au calcul des indicateurs journaliers")
+
+    s = session(at)
+    tables = [v.indicateurs for v in s.series.values()]
+
+    verifier("chaque série analysée a son tableau",
+             all(t is not None for t in tables),
+             f"{sum(t is not None for t in tables)} sur {len(tables)}")
+
+    verifier("le tableau porte exactement les variables choisies",
+             all(list(t.columns) == ["median", "amplitude", "Dephasage"]
+                 for t in tables),
+             str(list(tables[0].columns)))
+
+    # Avec un décalage, le déphasage doit être écarté, pas calculé de travers.
+    curseur = [c for c in at.slider if "journée" in c.label][0]
+    curseur.set_value(6)
+
+    with silence():
+        at.run()
+        bouton(at, "Calculer").click().run()
+
+    s = session(at)
+    colonnes = list(next(iter(s.series.values())).indicateurs.columns)
+
+    verifier("avec un décalage, le déphasage est écarté",
+             colonnes == ["median", "amplitude"],
+             str(colonnes))
+
+    verifier("et l'interface le dit",
+             any("minuit à minuit" in w.value for w in at.warning),
+             "; ".join(w.value[:60] for w in at.warning))
+
+
+def test_ecophysiologie():
+    """
+    GRO et TWD doivent être calculés, et respecter leurs propriétés.
+
+    GRO est un maximum cumulé : il ne peut jamais reculer. TWD est l'écart à
+    ce maximum : il ne peut pas être négatif.
+    """
+
+    print("\nIndicateurs écophysiologiques")
+
+    at = aller_a(charger(inspecter(demarrer())), "5 · Écophysiologie")
+
+    with silence():
+        bouton(at, "Calculer").click().run()
+
+    sans_erreur(at, "au calcul écophysiologique")
+
+    s = session(at)
+    tables = {c: v.ecophysio for c, v in s.series.items()}
+
+    verifier("chaque série analysée a ses indicateurs",
+             all(t is not None for t in tables.values()))
+
+    verifier("GRO et TWD sont présents",
+             all(list(t.columns) == ["GRO", "TWD"] for t in tables.values()),
+             str(list(next(iter(tables.values())).columns)))
+
+    verifier("GRO ne décroît jamais",
+             all((t["GRO"].diff().dropna() >= -1e-9).all()
+                 for t in tables.values()))
+
+    verifier("TWD reste positif ou nul",
+             all((t["TWD"].dropna() >= -1e-9).all()
+                 for t in tables.values()))
+
+
+def test_lissage_et_retrace():
+    """
+    « Retracer sans recalculer » ne doit réajuster aucun modèle.
+
+    C'est tout l'intérêt de séparer le calcul de l'affichage : ajuster douze
+    modèles prend une minute, et il serait absurde de la repayer pour
+    retirer une courbe d'un graphique.
+    """
+
+    print("\nLissage GAM et retracé")
+
+    at = aller_a(charger(inspecter(demarrer())), "6 · Lissage GAM")
+
+    with silence():
+        bouton(at, "Ajuster le modèle").click().run()
+
+    sans_erreur(at, "à l'ajustement")
+
+    s = session(at)
+
+    verifier("chaque série analysée a son propre ajustement",
+             all(v.ajustement is not None for v in s.series.values())
+             and len({id(v.ajustement) for v in s.series.values()})
+             == len(s.series),
+             f"{sum(v.ajustement is not None for v in s.series.values())} "
+             f"ajustement(s)")
+
+    verifier("la normalisation est active par défaut",
+             all(v.normalisee for v in s.series.values()))
+
+    avant = {c: id(v.ajustement) for c, v in s.series.items()}
+
+    # On masque une série, puis on retrace : les objets d'ajustement doivent
+    # être rigoureusement les mêmes.
+    at.sidebar.checkbox[3].set_value(False)
+
+    with silence():
+        at.run()
+        bouton(at, "Retracer").click().run()
+
+    s = session(at)
+
+    verifier("« Retracer » ne réajuste rien",
+             {c: id(v.ajustement) for c, v in s.series.items()} == avant)
+
+    verifier("mais l'affichage s'est bien réduit",
+             [x.cle for x in s.series_affichees()] == [SERIES[0]],
+             str([x.cle for x in s.series_affichees()]))
+
+
+def test_dates_de_croissance():
+    """
+    Les dates doivent être réunies dans un seul tableau, et l'artefact de
+    bord doit être signalé.
+    """
+
+    print("\nDates de croissance")
+
+    at = aller_a(charger(inspecter(demarrer())), "6 · Lissage GAM")
+
+    with silence():
+        bouton(at, "Ajuster le modèle").click().run()
+
+    at = aller_a(at, "7 · Taux et dates")
+
+    with silence():
+        bouton(at, "Calculer les dates").click().run()
+
+    sans_erreur(at, "au calcul des dates")
+
+    dates = at.session_state.get("resultat_e7_dates")
+
+    verifier("un tableau unique, une ligne par série et par année",
+             dates is not None and set(dates["Série"]) == set(SERIES),
+             f"{0 if dates is None else len(dates)} ligne(s)")
+
+    verifier("les colonnes attendues sont là",
+             dates is not None
+             and {"Série", "Année", "Début", "Fin", "Durée (j)"}
+             <= set(dates.columns),
+             str(list(dates.columns)) if dates is not None else "aucun")
+
+    s = session(at)
+
+    verifier("chaque série porte ses dates",
+             all(v.dates_croissance is not None for v in s.series.values()))
+
+    # La fenêtre couvre toute la série : le début détecté tombe sur le
+    # premier jour analysé, et le garde-fou doit le dire.
+    verifier("l'artefact de bord est signalé",
+             bool(at.session_state.get("resultat_e7_alertes")),
+             f"{len(at.session_state.get('resultat_e7_alertes') or [])} "
+             "alerte(s)")
+
+
+def test_export():
+    """
+    L'export produit un jeu de fichiers par série, sous les mêmes noms que
+    le notebook, et une archive téléchargeable.
+    """
+
+    print("\nExport")
+
+    import tempfile
+
+    at = aller_a(charger(inspecter(demarrer())), "4 · Indicateurs journaliers")
+
+    with silence():
+        bouton(at, "Calculer").click().run()
+
+    at = aller_a(at, "8 · Export")
+
+    sans_erreur(at, "à l'étape d'export")
+
+    verifier("une archive est proposée au téléchargement",
+             len(at.download_button) == 1,
+             str([d.label for d in at.download_button]))
+
+    # `AppTest` n'expose d'un bouton de téléchargement que son état de clic,
+    # jamais ses octets : on interroge donc la fonction qui fabrique les
+    # fichiers, qui est ce que le bouton empaquette.
+    sys.path.insert(0, str(DOSSIER))
+    from etapes import e8_export
+
+    fichiers, _ = e8_export._preparer(
+        session(at),
+        {"serie": True, "journaliers": True,
+         "ecophysio": False, "dates": True},
+    )
+
+    noms = sorted(fichiers)
+
+    verifier("un jeu de fichiers par série",
+             len(noms) == 2 * len(SERIES),
+             f"{len(noms)} fichier(s) : {', '.join(noms[:2])}…")
+
+    verifier("les noms portent le fichier et le capteur",
+             all(n.startswith("dendro_pechers_") for n in noms)
+             and any("NLAGF1" in n for n in noms)
+             and any("NLT2" in n for n in noms),
+             str(noms[:2]))
+
+    verifier("les dates non calculées sont signalées, pas inventées",
+             any("dates de croissance non calculées" in w.value
+                 for w in at.warning),
+             "; ".join(w.value[:50] for w in at.warning))
+
+    # Et l'écriture sur disque donne les mêmes fichiers.
+    with tempfile.TemporaryDirectory() as dossier:
+
+        champ = [t for t in at.text_input if t.label == "Dossier"][0]
+        champ.set_value(dossier)
+
+        with silence():
+            at.run()
+            bouton(at, "Écrire").click().run()
+
+        ecrits = sorted(p.name for p in Path(dossier).iterdir())
+
+    verifier("l'écriture sur disque donne les mêmes fichiers",
+             ecrits == noms,
+             f"{len(ecrits)} écrit(s)")
+
+
 def test_metier_reste_neutre():
     """
-    `series.py` ne doit dépendre d'aucune interface.
+    Les modules partagés ne doivent dépendre d'aucune interface.
 
     C'est ce qui permet au notebook et à l'application de partager la même
-    définition d'une série. Le jour où ce module importerait ipywidgets ou
-    Streamlit, les deux interfaces seraient à nouveau soudées.
+    définition d'une série et les mêmes catalogues d'indicateurs. Le jour où
+    l'un d'eux importerait ipywidgets ou Streamlit, les deux interfaces
+    seraient à nouveau soudées.
     """
 
-    print("\nNeutralité du module partagé")
+    print("\nNeutralité des modules partagés")
 
-    source = (RACINE / "code" / "lvdt" / "series.py").read_text(encoding="utf-8")
+    for module in ("series.py", "indicateurs.py"):
 
-    for interdit in ("ipywidgets", "streamlit", "matplotlib", "plotly"):
-        verifier(f"series.py n'importe pas {interdit}",
-                 f"import {interdit}" not in source,
-                 interdit)
+        source = (RACINE / "code" / "lvdt" / module).read_text(
+            encoding="utf-8")
+
+        for interdit in ("ipywidgets", "streamlit", "matplotlib", "plotly"):
+            verifier(f"{module} n'importe pas {interdit}",
+                     f"import {interdit}" not in source,
+                     interdit)
+
+
+def test_catalogues_partages():
+    """
+    Les catalogues doivent être les mêmes objets des deux côtés.
+
+    Ils sont la source unique : menus, tableaux de définitions et étiquettes
+    d'axes en découlent. Deux copies finiraient par diverger, et le notebook
+    proposerait une variable que l'application ignorerait.
+    """
+
+    print("\nCatalogues partagés par les deux interfaces")
+
+    sys.path.insert(0, str(RACINE / "code" / "lvdt"))
+
+    import indicateurs
+
+    with silence():
+        import dendro_ui
+
+    for nom, partage, cote_notebook in (
+        ("variables journalières", indicateurs.VARIABLES_JOURNALIERES,
+         dendro_ui._VARIABLES_JOURNALIERES),
+        ("indicateurs écophysiologiques", indicateurs.INDICATEURS_ECOPHYSIO,
+         dendro_ui._INDICATEURS_ECOPHYSIO),
+        ("étiquettes d'axes", indicateurs.ETIQUETTES,
+         dendro_ui._ETIQUETTES),
+    ):
+        verifier(f"le notebook et l'application partagent les {nom}",
+                 partage is cote_notebook,
+                 f"{len(partage)} entrée(s)")
+
+    verifier("le calcul journalier est le même des deux côtés",
+             indicateurs.calculer_journaliers
+             is dendro_ui.calculer_journaliers)
+
+    verifier("le calcul écophysiologique est le même des deux côtés",
+             indicateurs.calculer_ecophysio
+             is dendro_ui._calculer_ecophysio)
 
 
 # ---------------------------------------------------------------------------
@@ -546,7 +843,13 @@ def principal():
         test_nettoyage_isole,
         test_pas_de_temps_par_fichier,
         test_couleurs_stables,
+        test_indicateurs_journaliers,
+        test_ecophysiologie,
+        test_lissage_et_retrace,
+        test_dates_de_croissance,
+        test_export,
         test_metier_reste_neutre,
+        test_catalogues_partages,
     ):
         test()
 
