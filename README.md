@@ -51,7 +51,20 @@ python -c "import numpy, pandas, matplotlib, scipy, pygam, csaps, sklearn, stats
 La variante conda ou mamba, les détails et le dépannage sont dans
 **`GUIDE_INSTALLATION_ENVIRONNEMENT.md`**.
 
-## Lancer l'outil
+## Deux interfaces, un même cœur
+
+Le projet offre deux façons de faire le même travail, sur les mêmes modules
+de calcul :
+
+- **le notebook Jupyter**, celui de l'équipe, validé et stable ;
+- **une interface web** en Streamlit, plus simple d'accès, en cours
+  d'écriture.
+
+Les deux partagent la même définition d'une série et les mêmes calculs. On
+peut passer de l'une à l'autre sans rien perdre, et le notebook continue de
+vivre.
+
+## Lancer le notebook
 
 ```bash
 jupyter lab
@@ -66,15 +79,40 @@ barre d'outils avec la loupe pour zoomer, la croix fléchée pour se déplacer e
 la maison pour revenir à la vue d'ensemble. Sans `ipympl`, l'outil fonctionne
 quand même, mais les graphiques sont des images fixes.
 
-## Vérifier que l'outil fonctionne
+## Lancer l'interface web
 
 ```bash
-cd code/lvdt
-python tests_outil.py
+./lancer_application.sh
 ```
 
-Le script enchaîne les huit panneaux sur `data/dendro_pechers.csv` et affiche
-une ligne par vérification. **À lancer après toute modification du code.**
+L'application s'ouvre dans le navigateur. Elle suit les mêmes huit étapes que
+le notebook, avec deux différences d'ergonomie :
+
+- **la barre de gauche porte ce qui vaut partout** — la liste des séries, la
+  période, l'avancement — et reste visible à toutes les étapes ;
+- chaque série y a **deux cases**. *Analysée* décide de ce qui est calculé ;
+  *Affichée* décide seulement de ce qui est tracé, et la décocher ne
+  recalcule rien.
+
+Les graphiques sont en Plotly : zoom au rectangle, double-clic pour revenir à
+la vue d'ensemble, survol qui donne la valeur de toutes les séries à la même
+date, et clic sur la légende pour masquer une courbe.
+
+> **État d'avancement.** Les étapes 1 à 3 — données, séries et période,
+> nettoyage — sont opérationnelles. Les étapes 4 à 8 restent à écrire et
+> l'annoncent clairement ; elles sont disponibles dans le notebook.
+
+## Vérifier que l'outil fonctionne
+
+Deux suites de tests, une par interface. Du Python ordinaire, sans pytest :
+
+```bash
+cd code/lvdt && python tests_outil.py            # le notebook et le métier
+cd code/application && python tests_application.py   # l'interface web
+```
+
+Chacune affiche une ligne par vérification. **À lancer après toute
+modification du code.**
 
 ## Attention : vider les sorties du notebook avant de le commiter
 
@@ -98,10 +136,16 @@ Avant chaque commit, un coup d'œil à `git status --short` et
 | Chemin | Contenu |
 |---|---|
 | `code/lvdt/Analyse_dendrometrique.ipynb` | le notebook d'équipe, celui à utiliser |
-| `code/lvdt/dendro_ui.py` | les huit panneaux de l'interface |
+| `code/lvdt/dendro_ui.py` | les huit panneaux du notebook |
 | `code/lvdt/DendroDataset.py` | l'API, point d'entrée du traitement |
+| `code/lvdt/series.py` | ce qu'est une série ; partagé par les deux interfaces |
 | `code/lvdt/dendro.py` | indicateurs de Feuer et al. (2025), code tiers |
-| `code/lvdt/tests_outil.py` | la suite de tests |
+| `code/lvdt/plot_utils.py` | figures matplotlib, pour le notebook |
+| `code/lvdt/plot_plotly.py` | figures Plotly, pour l'interface web |
+| `code/lvdt/tests_outil.py` | tests du notebook et du métier |
+| `code/application/` | l'interface web : `app.py` et une étape par module |
+| `code/application/tests_application.py` | tests de l'interface web |
+| `lancer_application.sh` | lance l'interface web |
 | `data/` | jeux de données d'exemple |
 | `GUIDE_INSTALLATION_ENVIRONNEMENT.md` | installation détaillée |
 | `CLAUDE.md` | notes de développement : architecture et pièges connus |

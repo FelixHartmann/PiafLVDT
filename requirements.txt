@@ -35,3 +35,10 @@ ipywidgets
 # Graphiques interactifs : zoom, déplacement, retour à la vue initiale.
 # Sans ipympl, l'outil fonctionne mais les graphiques sont des images fixes.
 ipympl
+
+# Interface web (code/application), seconde interface à côté du notebook.
+# Streamlit demande pandas < 4 : aucune contrainte du projet n'en souffre.
+# Plotly y remplace matplotlib, car Streamlit n'affiche une figure matplotlib
+# qu'en image fixe — or l'inspection des sauts d'aiguille repose sur le zoom.
+streamlit
+plotly

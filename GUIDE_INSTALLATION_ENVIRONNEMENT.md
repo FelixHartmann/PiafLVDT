@@ -82,17 +82,41 @@ La molette zoome également.
 Cette interactivité vient du paquet `ipympl`. S'il n'est pas installé, l'outil
 fonctionne quand même, mais les graphiques sont des images fixes.
 
-## 6. Vérifier que l'outil fonctionne
+## 6. Lancer l'interface web
 
-Depuis le dossier `code/lvdt` :
+Depuis la racine du projet, l'environnement étant actif :
 
 ```bash
-python tests_outil.py
+./lancer_application.sh
 ```
 
-Le script enchaîne les huit panneaux sur le jeu de données
-`data/dendro_pechers.csv` et affiche une ligne par vérification. À lancer
-après toute modification du code.
+L'application s'ouvre dans le navigateur. C'est une seconde interface, à
+côté du notebook, qui suit les mêmes huit étapes ; le notebook continue de
+fonctionner comme avant.
+
+Elle demande deux paquets de plus, déjà dans `requirements.txt` :
+
+```bash
+python -m pip install streamlit plotly
+```
+
+`plotly` y remplace `matplotlib` pour les graphiques : Streamlit n'affiche
+une figure matplotlib qu'en image fixe, or l'inspection des sauts d'aiguille
+repose sur le zoom.
+
+## 7. Vérifier que l'outil fonctionne
+
+Deux suites de tests, une par interface :
+
+```bash
+cd code/lvdt && python tests_outil.py
+cd code/application && python tests_application.py
+```
+
+La première enchaîne les huit panneaux du notebook sur
+`data/dendro_pechers.csv` ; la seconde pilote l'application web sans
+navigateur. Chacune affiche une ligne par vérification. À lancer après toute
+modification du code.
 
 ## Variante avec conda
 
@@ -111,7 +135,7 @@ python -m ipykernel install --user --name dendro --display-name "Python (dendro)
 l'environnement conda. `ipympl` y est, mais l'installer par pip au même moment
 évite un conflit de résolution.
 
-## 7. Travailler à plusieurs : le dépôt git
+## 8. Travailler à plusieurs : le dépôt git
 
 Le projet est suivi par git, ce qui remplace l'échange d'archives `.zip` :
 l'historique est conservé et les modifications de chacun se fusionnent.

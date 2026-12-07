@@ -1,0 +1,22 @@
+# Thème de l'application. Les couleurs reprennent celles de la maquette : le
+# vert profond vient du logo du laboratoire et ne sert qu'aux boutons, aux
+# sélections et aux validations — jamais dans l'aire des graphiques, pour
+# qu'on ne le confonde pas avec une série.
+#
+# backgroundColor est la zone principale, secondaryBackgroundColor la barre
+# latérale : d'où la barre blanche sur un fond légèrement teinté.
+
+[theme]
+base = "light"
+primaryColor = "#2D6A4F"
+backgroundColor = "#F6F8F5"
+secondaryBackgroundColor = "#FFFFFF"
+textColor = "#18201B"
+font = "sans serif"
+
+[server]
+# Les fichiers de mesures peuvent être volumineux.
+maxUploadSize = 400
+
+[browser]
+gatherUsageStats = false

@@ -42,6 +42,13 @@ Contraintes de versions, non décoratives : **Python 3.12 ou 3.13** (`csaps` ne
 déclare pas 3.14) et **`scipy<1.17`** (pyGAM 0.12 refuse de s'installer
 au-delà).
 
+Il y a **deux suites de tests**, une par interface, et le métier n'est testé
+qu'une fois : `code/lvdt/tests_outil.py` (le notebook et le métier, 126
+vérifications) et `code/application/tests_application.py` (l'interface web,
+40 vérifications, pilotée sans navigateur par le harnais `AppTest` de
+Streamlit). **Lancer les deux après toute modification partagée** — c'est-à-
+dire toute modification de `code/lvdt/`.
+
 `code/lvdt/tests_outil.py` est la suite de tests du projet : du Python
 ordinaire, sans pytest, qui enchaîne les huit panneaux sur
 `data/dendro_pechers.csv` et affiche une ligne par vérification. Elle couvre
@@ -77,7 +84,9 @@ façade et recevant des DataFrames / Series :
 | `Savitzky_Golay.py`, `choix_de_fenetres.py` | lissage savgol et choix de la fenêtre (`find_knee`) |
 | `growth.py` | dates de début/fin de croissance, normalisation, export |
 | `freezing.py` | épisode de gel |
-| `plot_utils.py`, `export_utils.py` | figures et écriture CSV |
+| `series.py` | `Serie` et `Session` : ce qu'est une série, et les trois listes. **Aucune interface** — partagé par le notebook et l'application web |
+| `plot_utils.py`, `export_utils.py` | figures matplotlib (notebook) et écriture CSV |
+| `plot_plotly.py` | les mêmes figures en Plotly, pour l'application web |
 
 **3. `DendroDataset.py` — la façade.** Porte le DataFrame multi-capteurs
 (`self.data`), l'original (`self.original_data`), les NaN d'origine
@@ -283,6 +292,88 @@ il n'y a pas de liste de variables à tenir à jour en double.
 
 Toute méthode ajoutée à `DendroDataset` et destinée à l'équipe doit être
 exposée par un panneau, sinon elle est inaccessible depuis le notebook.
+
+## 5. `code/application/` — la seconde interface, en Streamlit
+
+**Le notebook n'est pas remplacé.** Il est validé et continue de vivre ;
+l'application web est une seconde interface sur le même cœur. Les deux
+partagent `series.py`, donc la même définition d'une série, et les mêmes
+modules de calcul. Ne jamais faire dépendre l'une de l'autre.
+
+```
+code/application/
+    app.py                 aiguillage : barre latérale + étape choisie
+    amorce.py              met code/lvdt sur sys.path, avant tout import métier
+    etat.py                le pont entre `Session` et st.session_state
+    acces_fichiers.py      d'où viennent les fichiers
+    barre_laterale.py      le panneau de gauche
+    etapes/eN_*.py         une étape par module, chacun exposant `afficher()`
+    .streamlit/config.toml le thème
+    static/logo_piaf.png   le logo du laboratoire
+```
+
+Lancement : `./lancer_application.sh`, qui se place dans `code/application`
+— c'est **nécessaire**, Streamlit ne lit `.streamlit/config.toml` que depuis
+le dossier courant. Lancé depuis la racine, l'application marche mais perd
+son thème.
+
+**Le dossier ne s'appelle pas `streamlit/`**, et c'est délibéré : un dossier
+de ce nom à côté du script masquerait le vrai paquet `streamlit` à l'import.
+
+**Streamlit réexécute tout le script à chaque clic.** Trois conséquences qui
+commandent toute l'organisation :
+
+1. **Rien ne se calcule tout seul.** Chaque étape calcule sur un clic de
+   bouton, range son résultat par `etat.retenir`, et se contente de le
+   réafficher ensuite. Sans cela, bouger un curseur relancerait douze
+   modèles GAM.
+2. **L'état vit dans `st.session_state`, jamais dans un cache.**
+   `st.cache_data` sérialise ses valeurs : un `Serie` qu'on nettoie est un
+   objet mutable, le nettoyage y serait perdu sans le moindre message.
+3. **La navigation ne passe pas par `st.tabs`.** Streamlit exécute le corps
+   de *tous* les onglets à chaque interaction, ce qui ferait redessiner huit
+   étapes pour un clic. D'où `st.segmented_control`, qui ne rend que l'étape
+   choisie.
+
+**Après une action qui change l'état, appeler `st.rerun()`.** La barre
+latérale est dessinée *avant* l'étape : sans relance, elle montrerait l'état
+d'avant le clic. Le compte rendu de l'action survit à la relance parce qu'il
+est rangé par `etat.retenir` avant elle.
+
+**On ne peut pas écrire la valeur d'un widget déjà instancié** dans la même
+exécution — Streamlit lève une exception. Les boutons « Tout afficher » et
+« Tout masquer » posent donc un drapeau et relancent ;
+`_appliquer_action_groupee` l'applique au début de l'exécution suivante,
+avant que les cases ne soient créées.
+
+**La couleur d'une série suit son rang de chargement**, porté par
+`Serie.rang` et distribué par `Session`, jamais sa place dans la liste
+affichée. Masquer une courbe ne doit pas repeindre les autres : sinon on
+croit lire une série alors qu'on en lit une autre. Un rang n'est jamais
+réattribué, même après un retrait, et une série rechargée garde le sien.
+
+**L'accès aux fichiers est enfermé dans `acces_fichiers.py`**, et le reste de
+l'application ne manipule que des chemins. C'est ce qui permettra de passer
+à un hébergement sur serveur en ne changeant que ce module : un fichier
+téléversé y est écrit sur disque et devient un chemin comme un autre. Les
+deux modes fonctionnent déjà.
+
+**La fenêtre de dates couvre le dernier jour entier.** Un sélecteur de date
+ne renvoie qu'un jour : `date_fin` vaut donc la **fin** de ce jour, et non
+son minuit, sans quoi toutes les mesures du dernier jour seraient écartées
+en silence — 96 points par série au pas de 15 min. À noter que le notebook,
+lui, tronque bien à minuit (`pd.Timestamp(fin.value)` dans `panneau_series`) :
+le comportement n'a pas été changé de son côté, le notebook étant gelé.
+
+**`AppTest` ne sait pas cocher les cases d'un `st.data_editor`.** La suite de
+tests écrit directement son état d'édition
+(`{"edited_rows": {0: {"Charger": True}}, …}`), qui est ce que le widget
+transmet. Et les objets widgets d'une exécution ne commandent plus rien à la
+suivante : il faut les relire après chaque `at.run()`.
+
+**Étapes écrites à ce jour : 1 à 3.** Les étapes 4 à 8 affichent un message
+qui dit franchement qu'elles sont à écrire et renvoie au notebook. Ne pas
+les laisser faire semblant de fonctionner.
 
 ## Pièges à connaître
 
@@ -506,7 +597,7 @@ repères (un dict), pas un seuil.
 
 Le projet est suivi par git. **Vider les sorties de
 `Analyse_dendrometrique.ipynb` avant de le commiter** (choix de l'équipe,
-sans filtre automatique : voir la section 7 du guide d'installation). Ses
+sans filtre automatique : voir la section 8 du guide d'installation). Ses
 sorties ne sont que des vues de widgets, mortes sans noyau, et elles changent
 à chaque exécution — ce que git ne sait pas fusionner.
 `analyse_placette_d_troncais.ipynb` garde les siennes : ses graphiques sont
