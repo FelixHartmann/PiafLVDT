@@ -29,6 +29,18 @@ Les indicateurs écophysiologiques reprennent l'implémentation de référence d
 Feuer et al. (2025), *Tree Growth, Contraction, and Recovery*, « Plant, Cell &
 Environment », [doi:10.1111/pce.15604](https://doi.org/10.1111/pce.15604).
 
+![Capture de l'interface web à l'étape 5 : à gauche la liste des séries avec
+leurs cases Analysée et Affichée, la période et l'avancement ; à droite le
+choix des indicateurs, le tableau de leurs définitions, et les courbes de GRO
+et de TWD pour deux pêchers superposés](page_presentation/streamlit_aspect.png)
+
+*L'interface web, à l'étape des indicateurs écophysiologiques. La barre de
+gauche porte ce qui vaut partout — les séries et leurs deux cases, la
+période, l'avancement — pendant que la zone principale ne montre que l'étape
+en cours. Ici, GRO et TWD de deux pêchers superposés sur la saison 2025 : le
+déficit hydrique culmine mi-juillet sur les deux arbres, et la croissance
+irréversible ne recule jamais.*
+
 ## Deux interfaces, un même cœur
 
 Les mêmes huit étapes et exactement les mêmes calculs sont offerts de deux
