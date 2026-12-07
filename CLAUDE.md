@@ -19,7 +19,7 @@ git. Les modules sont des fichiers plats importés par leur nom nu
 
 ```bash
 # Depuis la racine du projet
-python3.13 -m venv .venv && source .venv/bin/activate
+python3.13 -m venv dendro && source dendro/bin/activate
 python -m pip install -r requirements.txt
 python -m ipykernel install --user --name dendro --display-name "Python (dendro)"
 

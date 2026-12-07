@@ -55,10 +55,14 @@ Deux contraintes de versions, qui ne sont pas décoratives : **Python 3.12 ou
 refuse de s'installer au-delà ; la borne est déjà dans `requirements.txt`).
 
 ```bash
-python3.13 -m venv .venv
-source .venv/bin/activate
+python3.13 -m venv dendro
+source dendro/bin/activate
 python -m pip install -r requirements.txt
 ```
+
+L'environnement s'appelle **`dendro`**, comme le kernel Jupyter : l'invite du
+terminal affiche `(dendro)` dès qu'il est actif, ce qui évite d'installer les
+dépendances dans le Python du système par mégarde.
 
 Vérifier que tout est en place :
 

@@ -16,28 +16,34 @@ l'installation échoue au-delà. La borne est déjà inscrite dans
 
 ## 1. Créer l'environnement virtuel
 
+L'environnement s'appelle **`dendro`**, comme le kernel Jupyter et comme la
+variante conda plus bas : un seul nom à retenir, et l'invite du terminal
+affiche `(dendro)` dès qu'il est actif. On ne risque donc pas d'installer
+les dépendances dans le Python du système, ni de travailler dans un
+environnement de base en croyant être dans celui du projet.
+
 Depuis le dossier racine du projet :
 
 ```bash
-python3.13 -m venv .venv
+python3.13 -m venv dendro
 ```
 
 Sous Linux ou macOS :
 
 ```bash
-source .venv/bin/activate
+source dendro/bin/activate
 ```
 
 Sous Windows CMD :
 
 ```cmd
-.venv\Scripts\activate
+dendro\Scripts\activate
 ```
 
 Sous PowerShell :
 
 ```powershell
-.venv\Scripts\Activate.ps1
+dendro\Scripts\Activate.ps1
 ```
 
 ## 2. Installer les dépendances

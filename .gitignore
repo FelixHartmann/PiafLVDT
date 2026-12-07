@@ -10,7 +10,10 @@ __pycache__/
 code/lvdt/resultats/
 resultats/
 
-# Environnements virtuels locaux
+# Environnements virtuels locaux. L'environnement du projet s'appelle
+# « dendro », comme le kernel Jupyter et comme la variante conda : un
+# seul nom à retenir, et aucune confusion avec le Python du système.
+dendro/
 .venv/
 venv/
 
