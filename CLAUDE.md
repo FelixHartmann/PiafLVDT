@@ -618,7 +618,7 @@ repères (un dict), pas un seuil.
 
 Le projet est suivi par git. **Vider les sorties de
 `Analyse_dendrometrique.ipynb` avant de le commiter** (choix de l'équipe,
-sans filtre automatique : voir la section 8 du guide d'installation). Ses
+sans filtre automatique : voir la section 7 du guide d'installation). Ses
 sorties ne sont que des vues de widgets, mortes sans noyau, et elles changent
 à chaque exécution — ce que git ne sait pas fusionner.
 `analyse_placette_d_troncais.ipynb` garde les siennes : ses graphiques sont

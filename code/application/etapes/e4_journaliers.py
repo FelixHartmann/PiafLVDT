@@ -18,6 +18,7 @@ de lui et suit ses mouvements.
 import pandas as pd
 import streamlit as st
 
+import composants
 import etat
 import plot_plotly as tracer
 from indicateurs import (
@@ -116,20 +117,20 @@ def _definitions():
 
     with st.expander("Définition des variables et mode de calcul"):
 
-        st.dataframe(
-            pd.DataFrame([
-                {
-                    "Variable": libelle,
-                    "Colonne exportée": nom,
-                    "Mode de calcul": methode,
-                    "Fenêtre": ("de minuit à minuit"
-                                if origine == "cycle"
-                                else "suit l'heure de début"),
-                }
+        # Le mode de calcul fait plusieurs lignes : il passe en dernier et
+        # prend la majorité de la largeur, dans un tableau où le texte se
+        # replie au lieu d'être tronqué.
+        composants.tableau_definitions(
+            ["Variable", "Colonne exportée", "Fenêtre", "Mode de calcul"],
+            [
+                [libelle, nom,
+                 "de minuit à minuit" if origine == "cycle"
+                 else "suit l'heure de début",
+                 methode]
                 for nom, (libelle, methode, origine)
                 in VARIABLES_JOURNALIERES.items()
-            ]),
-            width="stretch", hide_index=True,
+            ],
+            largeurs=["18%", "14%", "16%", "52%"],
         )
 
         st.caption(

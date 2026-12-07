@@ -6,8 +6,8 @@ Outil d'analyse des mesures de dendromètres LVDT posés sur troncs d'arbres :
 nettoyage du signal, indicateurs journaliers et écophysiologiques, lissage,
 puis détection des dates de début et de fin de saison de croissance.
 
-L'outil s'utilise depuis un notebook Jupyter **sans écrire une ligne de
-code** : huit panneaux de réglages et de boutons, à suivre dans l'ordre.
+Il s'utilise **sans écrire une ligne de code** : huit étapes de réglages et de
+boutons, à suivre dans l'ordre.
 
 1. Fichiers de mesures et séries à charger
 2. Séries à analyser et période
@@ -29,6 +29,25 @@ Les indicateurs écophysiologiques reprennent l'implémentation de référence d
 Feuer et al. (2025), *Tree Growth, Contraction, and Recovery*, « Plant, Cell &
 Environment », [doi:10.1111/pce.15604](https://doi.org/10.1111/pce.15604).
 
+## Deux interfaces, un même cœur
+
+Les mêmes huit étapes et exactement les mêmes calculs sont offerts de deux
+façons. Les deux partagent les mêmes modules, la même définition d'une série
+et les mêmes catalogues d'indicateurs : les résultats sont identiques, et on
+passe de l'une à l'autre sans rien perdre.
+
+| | **Interface web** | **Notebook Jupyter** |
+|---|---|---|
+| Pour qui | l'usage courant | la référence, et pour aller plus loin |
+| Lancement | `./lancer_application.sh` | `jupyter lab` |
+| Navigation | une barre latérale et huit onglets | huit cellules à dérouler |
+| Graphiques | Plotly : zoom, survol, légende cliquable | matplotlib + `ipympl` |
+| Écrire du Python | non | oui, dans une cellule |
+
+**Commencez par l'interface web.** Le notebook reste la version validée par
+l'équipe ; il garde son intérêt pour qui veut ajouter une cellule de Python et
+travailler directement sur les objets du projet.
+
 ## Installation
 
 Deux contraintes de versions, qui ne sont pas décoratives : **Python 3.12 ou
@@ -39,30 +58,54 @@ refuse de s'installer au-delà ; la borne est déjà dans `requirements.txt`).
 python3.13 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
-python -m ipykernel install --user --name dendro --display-name "Python (dendro)"
 ```
 
 Vérifier que tout est en place :
 
 ```bash
-python -c "import numpy, pandas, matplotlib, scipy, pygam, csaps, sklearn, statsmodels, openpyxl, ipywidgets, ipympl; print('Installation OK')"
+python -c "import streamlit, plotly, numpy, pandas, scipy, pygam, csaps, sklearn, statsmodels, openpyxl; print('Installation OK')"
+```
+
+Une étape de plus, **seulement si vous voulez aussi le notebook** :
+
+```bash
+python -m ipykernel install --user --name dendro --display-name "Python (dendro)"
 ```
 
 La variante conda ou mamba, les détails et le dépannage sont dans
 **`GUIDE_INSTALLATION_ENVIRONNEMENT.md`**.
 
-## Deux interfaces, un même cœur
+## Lancer l'interface web
 
-Le projet offre deux façons de faire le même travail, sur les mêmes modules
-de calcul :
+```bash
+./lancer_application.sh
+```
 
-- **le notebook Jupyter**, celui de l'équipe, validé et stable ;
-- **une interface web** en Streamlit, plus simple d'accès, en cours
-  d'écriture.
+L'application s'ouvre dans le navigateur. Deux choses à savoir avant de
+commencer.
 
-Les deux partagent la même définition d'une série et les mêmes calculs. On
-peut passer de l'une à l'autre sans rien perdre, et le notebook continue de
-vivre.
+**La barre de gauche porte ce qui vaut partout** — la liste des séries, la
+période, l'avancement — et reste visible à toutes les étapes. Vous savez donc
+toujours sur quoi vous travaillez.
+
+**Chaque série y a deux cases**, et elles ne font pas la même chose :
+
+- **Analysée** décide de ce qui est *calculé* aux étapes 4 à 8 ;
+- **Affichée** décide seulement de ce qui est *tracé*. La décocher ne
+  recalcule rien : la recocher fait réapparaître la courbe aussitôt.
+
+C'est ce qui permet de calculer douze séries une fois et de n'en regarder que
+trois, puis de changer d'avis sans attendre. Les étapes 6 et 7, les plus
+lentes, ont pour cela un bouton **« Retracer sans recalculer »**.
+
+Les graphiques sont en Plotly : zoom au rectangle, double-clic pour revenir à
+la vue d'ensemble, survol qui donne la valeur de toutes les séries à la même
+date, et clic sur une entrée de légende pour masquer sa courbe.
+
+À l'étape 8, les résultats se récupèrent soit en **archive téléchargée**, soit
+écrits dans un dossier de la machine. Le téléchargement est le bon choix si
+l'application tourne un jour sur un serveur, où le dossier serait celui du
+serveur.
 
 ## Lancer le notebook
 
@@ -74,47 +117,28 @@ Ouvrir `code/lvdt/Analyse_dendrometrique.ipynb`, choisir le kernel
 *Python (dendro)*, puis menu *Run* et *Run All Cells*. Les huit panneaux
 apparaissent.
 
-Les graphiques sont interactifs grâce au paquet `ipympl` : chacun porte une
+Les graphiques y sont interactifs grâce au paquet `ipympl` : chacun porte une
 barre d'outils avec la loupe pour zoomer, la croix fléchée pour se déplacer et
-la maison pour revenir à la vue d'ensemble. Sans `ipympl`, l'outil fonctionne
-quand même, mais les graphiques sont des images fixes.
-
-## Lancer l'interface web
-
-```bash
-./lancer_application.sh
-```
-
-L'application s'ouvre dans le navigateur. Elle suit les mêmes huit étapes que
-le notebook, avec deux différences d'ergonomie :
-
-- **la barre de gauche porte ce qui vaut partout** — la liste des séries, la
-  période, l'avancement — et reste visible à toutes les étapes ;
-- chaque série y a **deux cases**. *Analysée* décide de ce qui est calculé ;
-  *Affichée* décide seulement de ce qui est tracé, et la décocher ne
-  recalcule rien.
-
-Les graphiques sont en Plotly : zoom au rectangle, double-clic pour revenir à
-la vue d'ensemble, survol qui donne la valeur de toutes les séries à la même
-date, et clic sur la légende pour masquer une courbe.
-
-Les huit étapes sont opérationnelles. L'export propose en plus une **archive
-à télécharger**, en regard de l'écriture dans un dossier : sur un serveur, le
-dossier serait celui du serveur et l'équipe n'y aurait pas accès.
+la maison pour revenir à la vue d'ensemble. Sans `ipympl`, le notebook
+fonctionne quand même, mais les graphiques sont des images fixes.
 
 ## Vérifier que l'outil fonctionne
 
 Deux suites de tests, une par interface. Du Python ordinaire, sans pytest :
 
 ```bash
-cd code/lvdt && python tests_outil.py            # le notebook et le métier
 cd code/application && python tests_application.py   # l'interface web
+cd code/lvdt        && python tests_outil.py         # le notebook et le métier
 ```
 
 Chacune affiche une ligne par vérification. **À lancer après toute
-modification du code.**
+modification du code** — et les deux après une modification de `code/lvdt/`,
+qui est partagé.
 
 ## Attention : vider les sorties du notebook avant de le commiter
+
+Cette précaution ne concerne que le notebook ; l'interface web n'a pas de
+sorties à nettoyer.
 
 Avant de commiter `code/lvdt/Analyse_dendrometrique.ipynb`, dans JupyterLab :
 menu *Kernel*, puis *Restart Kernel and Clear All Outputs*, puis sauvegarder.
@@ -135,23 +159,23 @@ Avant chaque commit, un coup d'œil à `git status --short` et
 
 | Chemin | Contenu |
 |---|---|
-| `code/lvdt/Analyse_dendrometrique.ipynb` | le notebook d'équipe, celui à utiliser |
+| `lancer_application.sh` | lance l'interface web |
+| `code/application/` | l'interface web : `app.py` et une étape par module |
+| `code/application/tests_application.py` | tests de l'interface web |
+| `code/lvdt/Analyse_dendrometrique.ipynb` | le notebook d'équipe |
 | `code/lvdt/dendro_ui.py` | les huit panneaux du notebook |
+| `code/lvdt/tests_outil.py` | tests du notebook et du métier |
 | `code/lvdt/DendroDataset.py` | l'API, point d'entrée du traitement |
 | `code/lvdt/series.py` | ce qu'est une série ; partagé par les deux interfaces |
 | `code/lvdt/indicateurs.py` | catalogues des variables et des indicateurs, et leur calcul ; partagés |
 | `code/lvdt/dendro.py` | indicateurs de Feuer et al. (2025), code tiers |
 | `code/lvdt/plot_utils.py` | figures matplotlib, pour le notebook |
 | `code/lvdt/plot_plotly.py` | figures Plotly, pour l'interface web |
-| `code/lvdt/tests_outil.py` | tests du notebook et du métier |
-| `code/application/` | l'interface web : `app.py` et une étape par module |
-| `code/application/tests_application.py` | tests de l'interface web |
-| `lancer_application.sh` | lance l'interface web |
 | `data/` | jeux de données d'exemple |
 | `GUIDE_INSTALLATION_ENVIRONNEMENT.md` | installation détaillée |
 | `CLAUDE.md` | notes de développement : architecture et pièges connus |
 
 `Documentation_outil_python_dendrometrie.docx` est la documentation
 utilisateur en 18 sections. Elle est **antérieure aux corrections d'octobre
-2026** et ne décrit pas encore le panneau des indicateurs écophysiologiques ni
-le nouveau comportement des seuils de nettoyage : à reprendre avant diffusion.
+2026** et ne décrit ni le panneau des indicateurs écophysiologiques, ni le
+multi-séries, ni l'interface web : à reprendre avant diffusion.

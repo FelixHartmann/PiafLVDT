@@ -25,6 +25,7 @@ Les tests portent sur ce qui peut casser en silence :
 
 import contextlib
 import io
+import re
 import sys
 from pathlib import Path
 
@@ -759,6 +760,56 @@ def test_export():
              f"{len(ecrits)} écrit(s)")
 
 
+def test_tableaux_de_definitions():
+    """
+    Les modes de calcul doivent être lisibles en entier.
+
+    `st.dataframe` met chaque cellule sur une seule ligne et tronque le
+    reste : les explications, qui font deux ou trois lignes, y devenaient
+    illisibles, et élargir la colonne n'y changeait rien puisque le texte ne
+    se replie pas. D'où un vrai tableau HTML, à largeurs imposées, où la
+    colonne explicative prend la majorité de la place.
+    """
+
+    print("\nTableaux de définitions")
+
+    at = charger(inspecter(demarrer()))
+
+    for etape, mot in (("4 · Indicateurs journaliers", "Variable"),
+                       ("5 · Écophysiologie", "Indicateur")):
+
+        at = aller_a(at, etape)
+
+        tables = [m.value for m in at.markdown if "<table" in m.value]
+
+        verifier(f"{etape} : un tableau de définitions est rendu",
+                 len(tables) == 1 and mot in tables[0],
+                 f"{len(tables)} tableau(x)")
+
+        if not tables:
+            continue
+
+        table = tables[0]
+
+        verifier(f"{etape} : le texte se replie",
+                 "table-layout:fixed" in table)
+
+        # Uniquement les largeurs de colonnes : le tableau lui-même porte un
+        # width:100% qui n'en est pas une.
+        colgroup = re.search(r"<colgroup>(.*?)</colgroup>", table, re.S)
+        largeurs = ([int(x) for x in re.findall(r"width:(\d+)%", colgroup[1])]
+                    if colgroup else [])
+
+        verifier(f"{etape} : les largeurs sont imposées et font 100 %",
+                 len(largeurs) == 4 and sum(largeurs) == 100,
+                 f"{largeurs} = {sum(largeurs)} %")
+
+        verifier(f"{etape} : la colonne explicative est la plus large",
+                 largeurs and largeurs[-1] == max(largeurs)
+                 and largeurs[-1] >= 50,
+                 f"dernière colonne à {largeurs[-1] if largeurs else '?'} %")
+
+
 def test_metier_reste_neutre():
     """
     Les modules partagés ne doivent dépendre d'aucune interface.
@@ -848,6 +899,7 @@ def principal():
         test_lissage_et_retrace,
         test_dates_de_croissance,
         test_export,
+        test_tableaux_de_definitions,
         test_metier_reste_neutre,
         test_catalogues_partages,
     ):

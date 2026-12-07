@@ -19,6 +19,7 @@ catalogue plutôt qu'écrite à la main.
 import pandas as pd
 import streamlit as st
 
+import composants
 import etat
 import plot_plotly as tracer
 from indicateurs import (
@@ -95,19 +96,17 @@ def _definitions():
 
     with st.expander("Définition des indicateurs et mode de calcul"):
 
-        st.dataframe(
-            pd.DataFrame([
-                {
-                    "Indicateur": libelle,
-                    "Colonne": nom,
-                    "Unité": unite,
-                    "Mode de calcul": methode
-                    + (" (dépend de la fenêtre)" if fenetre else ""),
-                }
+        # Le mode de calcul fait deux ou trois lignes : il lui faut la
+        # majorité de la largeur, et un tableau où le texte se replie.
+        composants.tableau_definitions(
+            ["Indicateur", "Colonne", "Unité", "Mode de calcul"],
+            [
+                [libelle, nom, unite,
+                 methode + (" (dépend de la fenêtre)" if fenetre else "")]
                 for nom, (libelle, methode, unite, _journalier, fenetre)
                 in INDICATEURS_ECOPHYSIO.items()
-            ]),
-            width="stretch", hide_index=True,
+            ],
+            largeurs=["17%", "10%", "14%", "59%"],
         )
 
         st.caption(
