@@ -75,12 +75,147 @@ def deduce_points_per_day(data, defaut=96):
     return max(int(points), 1)
 
 
+def detect_metadata_skiprows(
+    filepath,
+    max_scan=500,
+    candidate_delims=";,|\t"
+):
+    """
+    Détecte le nombre de lignes de métadonnées initiales à ignorer.
+
+    Certains fichiers de capteur (p. ex. export « e-PépiPIAF ») commencent
+    par une ou plusieurs lignes de badge — nom de la carte, horodatage,
+    tension de pile… — qui n'ont pas la même structure que les lignes de
+    données. Placées avant l'en-tête, elles faussent la détection du
+    séparateur et la lecture par pandas.
+
+    Principe : on parcourt les premières lignes du fichier et, pour chaque
+    séparateur candidat, on compte le nombre de champs par ligne non vide.
+    Le vrai séparateur est celui qui rend le nombre de champs le plus
+    régulier d'une ligne à l'autre (les lignes de données partagent toutes la
+    même largeur). Un séparateur absent du fichier donnerait « 1 champ »
+    partout : il est écarté en exigeant au moins 2 champs.
+
+    On renvoie l'indice 0-based de la première ligne non vide dont la largeur
+    correspond à la largeur modale : c'est l'en-tête (ou la première ligne
+    homogène). Tout ce qui précède est traité comme métadonnées.
+
+    Parameters
+    ----------
+    filepath : str or Path
+        Fichier à inspecter.
+    max_scan : int, default 500
+        Nombre maximal de lignes lues pour établir la largeur modale.
+    candidate_delims : str, default ";,|\\t"
+        Caractères séparateurs candidats.
+
+    Returns
+    -------
+    int
+        Nombre de lignes à sauter, 0 si le fichier commence directement par
+        un en-tête homogène (ou si aucune structure tabulaire n'est détectée).
+    """
+
+    from collections import Counter
+
+    # 1. Lecture des premières lignes, en multi-encodages. Les séparateurs
+    #    candidats sont tous ASCII, le comptage de champs ne dépend donc pas
+    #    de l'encodage retenu.
+    lines = None
+
+    for encoding in ("utf-8", "cp1252", "latin1"):
+
+        try:
+
+            lines = []
+
+            with open(
+                filepath,
+                encoding=encoding
+            ) as fh:
+
+                for line in fh:
+
+                    lines.append(
+                        line.rstrip("\r\n")
+                    )
+
+                    if len(lines) >= max_scan:
+                        break
+
+            break
+
+        except UnicodeDecodeError:
+
+            continue
+
+    if not lines:
+        return 0
+
+    non_empty = [
+        line for line in lines if line.strip()
+    ]
+
+    if not non_empty:
+        return 0
+
+    # 2. Pour chaque séparateur : largeur modale et régularité (consistance).
+    best_consistency = -1.0
+    best_width = None
+    best_delim = None
+
+    for delim in candidate_delims:
+
+        widths = [
+            len(line.split(delim))
+            for line in non_empty
+        ]
+
+        mode_width, mode_count = Counter(
+            widths
+        ).most_common(1)[0]
+
+        # Un séparateur absent du fichier donne 1 champ partout : ce n'est
+        # pas un vrai séparateur, on l'écarte.
+        if mode_width < 2:
+            continue
+
+        consistency = mode_count / len(widths)
+
+        if consistency > best_consistency:
+            best_consistency = consistency
+            best_width = mode_width
+            best_delim = delim
+
+    if best_delim is None:
+
+        # Aucune structure tabulaire homogène (p. ex. fichier à une colonne)
+        # : on ne saute rien.
+        return 0
+
+    # 3. Première ligne non vide de largeur modale = en-tête. L'indice compte
+    #    toutes les lignes du début de fichier (métadonnées et vides
+    #    comprises), ce qui correspond exactement à `skiprows` de pandas.
+    for i, line in enumerate(lines):
+
+        if line.strip() and len(
+            line.split(best_delim)
+        ) == best_width:
+
+            return i
+
+    return 0
+
+
 def read_csv_safe(
     filepath,
     **kwargs
 ):
     """
     Essaie plusieurs encodages.
+    Ignore les éventuelles lignes de métadonnées initiales (badge de la
+    carte, horodatage, tension de pile…), à moins que l'appelant ait déjà
+    fourni `skiprows`.
     """
 
     encodings = [
@@ -91,6 +226,21 @@ def read_csv_safe(
     ]
 
     last_error = None
+
+    if "skiprows" not in kwargs:
+
+        skiprows = detect_metadata_skiprows(
+            filepath
+        )
+
+        if skiprows:
+
+            print(
+                f"Ignoration de {skiprows} ligne(s) de "
+                f"métadonnées initiale(s)."
+            )
+
+            kwargs["skiprows"] = skiprows
 
     for encoding in encodings:
 
@@ -107,6 +257,46 @@ def read_csv_safe(
             last_error = e
 
     raise last_error
+
+
+def parse_datetime_series(s):
+    """
+    Parse une colonne de dates en essayant les deux ordres
+    jour-avant-mois (J/M/A) et mois-avant-jour (M/J/A).
+
+    Sans cela, pandas déduit le format de la première valeur :
+    un fichier qui commence au 09/10/2025 (9 octobre) serait lu
+    comme le 10 septembre, et toutes les lignes dont le jour
+    dépasse 12 seraient devenues des NaN.
+
+    Returns
+    -------
+    tuple (pandas.Series, float, bool)
+        Colonne parseée, proportion de valeurs valides et
+        ordre jour-avant-mois retenu.
+    """
+
+    best = None
+
+    for dayfirst in (True, False):
+
+        parsed = pd.to_datetime(
+            s,
+            errors="coerce",
+            dayfirst=dayfirst
+        )
+
+        score = parsed.notna().mean()
+
+        if best is None or score > best[1]:
+
+            best = (
+                parsed,
+                score,
+                dayfirst
+            )
+
+    return best
 
 
 def detect_datetime_column(df):
@@ -132,12 +322,7 @@ def detect_datetime_column(df):
         # Scoring datetime
         # -------------------------------------------------
 
-        parsed = pd.to_datetime(
-            s,
-            errors="coerce"
-        )
-
-        score = parsed.notna().mean()
+        parsed, score, _ = parse_datetime_series(s)
 
         if score > best_score:
             best_score = score
@@ -176,16 +361,19 @@ def prepare_dataframe(df):
 
     date_col = detect_datetime_column(df)
 
+    parsed, score, dayfirst = parse_datetime_series(
+        df[date_col]
+    )
+
     print("\n===== DATE DETECTEE =====")
     print("Colonne détectée :", date_col)
     print("Type avant conversion :", df[date_col].dtype)
     print("Premières valeurs :", df[date_col].head().tolist())
+    print("Ordre jour-avant-mois :", dayfirst)
+    print("Proportion de dates valides :", f"{score:.3f}")
     print("=========================\n")
 
-    df[date_col] = pd.to_datetime(
-        df[date_col],
-        errors="coerce"
-    )
+    df[date_col] = parsed
 
     df = df.dropna(
         subset=[date_col]
