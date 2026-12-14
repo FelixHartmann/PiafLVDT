@@ -7,7 +7,7 @@ __pycache__/
 .virtual_documents/
 
 # Sorties produites par l'outil (panneau 8) : résultats régénérables
-code/lvdt/resultats/
+lvdt/resultats/
 resultats/
 
 # Environnements virtuels locaux. L'environnement du projet s'appelle

@@ -2,8 +2,12 @@
 # Installation principale :
 #   python -m pip install -r requirements.txt
 #
-# Le projet utilise également les modules locaux du dossier du projet
-# (DendroDataset.py, dendro_ui.py et les modules d'analyse).
+# Streamlit Community Cloud le lit depuis la racine du dépôt, comme
+# l'entrée `app.py` (également à la racine).
+#
+# Le projet utilise également les modules locaux `lvdt/`
+# (DendroDataset.py, dendro_ui.py et les modules d'analyse)
+# et les modules de l'interface web `application/`.
 #
 # Python 3.12 ou 3.13. Éviter 3.14 : csaps ne déclare pas encore ce support.
 #
@@ -36,7 +40,8 @@ ipywidgets
 # Sans ipympl, l'outil fonctionne mais les graphiques sont des images fixes.
 ipympl
 
-# Interface web (code/application), seconde interface à côté du notebook.
+# Interface web (application/, entrée app.py à la racine), seconde interface
+# à côté du notebook.
 # Streamlit demande pandas < 4 : aucune contrainte du projet n'en souffre.
 # Plotly y remplace matplotlib, car Streamlit n'affiche une figure matplotlib
 # qu'en image fixe — or l'inspection des sauts d'aiguille repose sur le zoom.

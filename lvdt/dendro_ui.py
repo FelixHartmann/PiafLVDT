@@ -543,7 +543,7 @@ def _panneau(titre, sous_titre, reglages, boutons, statut, sortie):
 
 def _dossiers_par_defaut():
 
-    racine = Path(__file__).resolve().parent.parent.parent
+    racine = Path(__file__).resolve().parent.parent
 
     return [
         racine / "data",

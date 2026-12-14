@@ -129,7 +129,7 @@ serveur.
 jupyter lab
 ```
 
-Ouvrir `code/lvdt/Analyse_dendrometrique.ipynb`, choisir le kernel
+Ouvrir `lvdt/Analyse_dendrometrique.ipynb`, choisir le kernel
 *Python (dendro)*, puis menu *Run* et *Run All Cells*. Les huit panneaux
 apparaissent.
 
@@ -143,12 +143,12 @@ fonctionne quand même, mais les graphiques sont des images fixes.
 Deux suites de tests, une par interface. Du Python ordinaire, sans pytest :
 
 ```bash
-cd code/application && python tests_application.py   # l'interface web
-cd code/lvdt        && python tests_outil.py         # le notebook et le métier
+cd application && python tests_application.py   # l'interface web
+cd lvdt        && python tests_outil.py         # le notebook et le métier
 ```
 
 Chacune affiche une ligne par vérification. **À lancer après toute
-modification du code** — et les deux après une modification de `code/lvdt/`,
+modification du code** — et les deux après une modification de `lvdt/`,
 qui est partagé.
 
 ## Attention : vider les sorties du notebook avant de le commiter
@@ -156,7 +156,7 @@ qui est partagé.
 Cette précaution ne concerne que le notebook ; l'interface web n'a pas de
 sorties à nettoyer.
 
-Avant de commiter `code/lvdt/Analyse_dendrometrique.ipynb`, dans JupyterLab :
+Avant de commiter `lvdt/Analyse_dendrometrique.ipynb`, dans JupyterLab :
 menu *Kernel*, puis *Restart Kernel and Clear All Outputs*, puis sauvegarder.
 
 Ses sorties ne sont que des vues de widgets, qui ne réaffichent rien sans
@@ -165,7 +165,7 @@ noyau vivant : on ne perd donc aucune information. En revanche elles changent
 ce nettoyage, deux personnes qui modifient le notebook obtiennent un conflit à
 régler à la main.
 
-**Exception :** `code/lvdt/analyse_placette_d_troncais.ipynb` garde ses
+**Exception :** `lvdt/analyse_placette_d_troncais.ipynb` garde ses
 sorties. C'est un notebook de démonstration, ses graphiques sont son contenu.
 
 Avant chaque commit, un coup d'œil à `git status --short` et
@@ -175,18 +175,21 @@ Avant chaque commit, un coup d'œil à `git status --short` et
 
 | Chemin | Contenu |
 |---|---|
+| `app.py` | point d'entrée Streamlit ; à la racine, comme l'exige Streamlit Cloud |
+| `requirements.txt` | dépendances, lu par Streamlit Cloud depuis la racine |
+| `.streamlit/config.toml` | thème et réglages de l'interface web |
 | `lancer_application.sh` | lance l'interface web |
-| `code/application/` | l'interface web : `app.py` et une étape par module |
-| `code/application/tests_application.py` | tests de l'interface web |
-| `code/lvdt/Analyse_dendrometrique.ipynb` | le notebook d'équipe |
-| `code/lvdt/dendro_ui.py` | les huit panneaux du notebook |
-| `code/lvdt/tests_outil.py` | tests du notebook et du métier |
-| `code/lvdt/DendroDataset.py` | l'API, point d'entrée du traitement |
-| `code/lvdt/series.py` | ce qu'est une série ; partagé par les deux interfaces |
-| `code/lvdt/indicateurs.py` | catalogues des variables et des indicateurs, et leur calcul ; partagés |
-| `code/lvdt/dendro.py` | indicateurs de Feuer et al. (2025), code tiers |
-| `code/lvdt/plot_utils.py` | figures matplotlib, pour le notebook |
-| `code/lvdt/plot_plotly.py` | figures Plotly, pour l'interface web |
+| `application/` | l'interface web : modules et une étape par module |
+| `application/tests_application.py` | tests de l'interface web |
+| `lvdt/Analyse_dendrometrique.ipynb` | le notebook d'équipe |
+| `lvdt/dendro_ui.py` | les huit panneaux du notebook |
+| `lvdt/tests_outil.py` | tests du notebook et du métier |
+| `lvdt/DendroDataset.py` | l'API, point d'entrée du traitement |
+| `lvdt/series.py` | ce qu'est une série ; partagé par les deux interfaces |
+| `lvdt/indicateurs.py` | catalogues des variables et des indicateurs, et leur calcul ; partagés |
+| `lvdt/dendro.py` | indicateurs de Feuer et al. (2025), code tiers |
+| `lvdt/plot_utils.py` | figures matplotlib, pour le notebook |
+| `lvdt/plot_plotly.py` | figures Plotly, pour l'interface web |
 | `data/` | jeux de données d'exemple |
 | `GUIDE_INSTALLATION_ENVIRONNEMENT.md` | installation détaillée |
 | `CLAUDE.md` | notes de développement : architecture et pièges connus |

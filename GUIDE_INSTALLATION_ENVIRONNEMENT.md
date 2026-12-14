@@ -59,7 +59,7 @@ python -m pip install -r requirements.txt
 python -c "import streamlit, plotly, numpy, pandas, scipy, pygam, csaps, sklearn, statsmodels, openpyxl; print('Installation OK')"
 ```
 
-Puis, depuis le dossier `code/lvdt` :
+Puis, depuis le dossier `lvdt` :
 
 ```bash
 python -c "from DendroDataset import DendroDataset; print('Modules OK')"
@@ -86,9 +86,11 @@ sur la légende pour masquer une courbe. Plotly y remplace matplotlib parce que
 Streamlit n'affiche une figure matplotlib qu'en image fixe, or l'inspection
 des sauts d'aiguille repose sur le zoom.
 
-> Le script se place dans `code/application` avant de lancer Streamlit, qui
-> ne lit son thème (`.streamlit/config.toml`) que depuis le dossier courant.
-> Lancée depuis ailleurs, l'application fonctionne mais perd ses couleurs.
+> `app.py` et le thème (`.streamlit/config.toml`) sont à la racine du projet —
+> c'est la disposition qu'exige Streamlit Community Cloud, qui cherche
+> `app.py` et `requirements.txt` à la racine du dépôt. Le script se place donc
+> à la racine avant de lancer Streamlit, qui lit son thème depuis le dossier
+> courant.
 
 ## 5. Lancer le notebook
 
@@ -111,7 +113,7 @@ Puis :
 jupyter lab
 ```
 
-Ouvrir **`code/lvdt/Analyse_dendrometrique.ipynb`**, choisir le kernel
+Ouvrir **`lvdt/Analyse_dendrometrique.ipynb`**, choisir le kernel
 *Python (dendro)*, puis menu *Run* et *Run All Cells*.
 
 C'est le notebook destiné à l'équipe : il ne contient aucun code visible,
@@ -132,8 +134,8 @@ notebook fonctionne quand même, mais les graphiques sont des images fixes.
 Deux suites de tests, une par interface :
 
 ```bash
-cd code/application && python tests_application.py
-cd code/lvdt        && python tests_outil.py
+cd application && python tests_application.py
+cd lvdt        && python tests_outil.py
 ```
 
 La première pilote l'application web sans navigateur ; la seconde enchaîne
@@ -141,7 +143,7 @@ les huit panneaux du notebook sur `data/dendro_pechers.csv`. Chacune affiche
 une ligne par vérification.
 
 À lancer après toute modification du code, et **les deux** après une
-modification de `code/lvdt/`, qui est partagé par les deux interfaces.
+modification de `lvdt/`, qui est partagé par les deux interfaces.
 
 ## Variante avec conda
 
@@ -212,6 +214,7 @@ Les fichiers Python du projet (`DendroDataset.py`, `dendro_ui.py`,
 `series.py`, `analysis.py`, etc.) ne sont pas installés par
 `requirements.txt`. Ils doivent rester dans le projet : le notebook les trouve
 parce qu'il s'exécute dans leur dossier, et l'interface web parce que son
-module `amorce.py` ajoute `code/lvdt` au chemin d'import.
+point d'entrée `app.py` (à la racine) met `application/` et `lvdt/` sur le
+chemin d'import, avec l'aide de `amorce.py`.
 
 `requirements.txt` ne contient que les bibliothèques externes.

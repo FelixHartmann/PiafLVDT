@@ -60,7 +60,7 @@ import dendro_ui as ui
 from DendroDataset import DendroDataset
 
 
-RACINE = Path(__file__).resolve().parent.parent.parent
+RACINE = Path(__file__).resolve().parent.parent
 
 FICHIER = RACINE / "data" / "dendro_pechers.csv"
 

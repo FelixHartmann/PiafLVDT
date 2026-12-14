@@ -15,7 +15,7 @@ plus bas). Garder cette langue dans les ajouts.
 Pas de packaging, pas de `pyproject.toml`, pas de suite de tests, pas de dépôt
 git. Les modules sont des fichiers plats importés par leur nom nu
 (`from DendroDataset import DendroDataset`), ce qui impose de travailler
-**depuis `code/lvdt/`** ou d'ajouter ce dossier au `sys.path`.
+**depuis `lvdt/`** ou d'ajouter ce dossier au `sys.path`.
 
 ```bash
 # Depuis la racine du projet
@@ -25,12 +25,12 @@ python -m ipykernel install --user --name dendro --display-name "Python (dendro)
 
 # Vérifier l'installation
 python -c "import numpy, pandas, matplotlib, scipy, pygam, csaps, sklearn, statsmodels, openpyxl, ipywidgets; print('OK')"
-cd code/lvdt && python -c "from DendroDataset import DendroDataset; print('Modules OK')"
+cd lvdt && python -c "from DendroDataset import DendroDataset; print('Modules OK')"
 
 # Lancer l'outil
-jupyter lab   # puis code/lvdt/Analyse_dendrometrique.ipynb, kernel « Python (dendro) », Run All Cells
+jupyter lab   # puis lvdt/Analyse_dendrometrique.ipynb, kernel « Python (dendro) », Run All Cells
 
-# Lancer les tests (depuis code/lvdt)
+# Lancer les tests (depuis lvdt)
 python tests_outil.py
 ```
 
@@ -43,13 +43,13 @@ déclare pas 3.14) et **`scipy<1.17`** (pyGAM 0.12 refuse de s'installer
 au-delà).
 
 Il y a **deux suites de tests**, une par interface, et le métier n'est testé
-qu'une fois : `code/lvdt/tests_outil.py` (le notebook et le métier, 126
-vérifications) et `code/application/tests_application.py` (l'interface web,
-40 vérifications, pilotée sans navigateur par le harnais `AppTest` de
+qu'une fois : `lvdt/tests_outil.py` (le notebook et le métier, 126
+vérifications) et `application/tests_application.py` (l'interface web,
+pilotée sans navigateur par le harnais `AppTest` de
 Streamlit). **Lancer les deux après toute modification partagée** — c'est-à-
-dire toute modification de `code/lvdt/`.
+dire toute modification de `lvdt/`.
 
-`code/lvdt/tests_outil.py` est la suite de tests du projet : du Python
+`lvdt/tests_outil.py` est la suite de tests du projet : du Python
 ordinaire, sans pytest, qui enchaîne les huit panneaux sur
 `data/dendro_pechers.csv` et affiche une ligne par vérification. Elle couvre
 ce qui s'est déjà cassé en silence (pas de temps déduit, accord
@@ -305,7 +305,7 @@ il n'y a pas de liste de variables à tenir à jour en double.
 Toute méthode ajoutée à `DendroDataset` et destinée à l'équipe doit être
 exposée par un panneau, sinon elle est inaccessible depuis le notebook.
 
-## 5. `code/application/` — la seconde interface, en Streamlit
+## 5. `application/` — la seconde interface, en Streamlit
 
 **Le notebook n'est pas remplacé.** Il est validé et continue de vivre ;
 l'application web est une seconde interface sur le même cœur. Les deux
@@ -313,21 +313,24 @@ partagent `series.py`, donc la même définition d'une série, et les mêmes
 modules de calcul. Ne jamais faire dépendre l'une de l'autre.
 
 ```
-code/application/
-    app.py                 aiguillage : barre latérale + étape choisie
-    amorce.py              met code/lvdt sur sys.path, avant tout import métier
+app.py                     (à la racine) point d'entrée Streamlit : aiguillage
+                           (barre latérale + étape choisie) ; met application/
+                           et lvdt/ sur sys.path avant tout import métier
+application/
+    amorce.py              fournit RACINE et DOSSIER_APPLICATION ; met lvdt
+                           sur sys.path, avant tout import métier
     etat.py                le pont entre `Session` et st.session_state
     acces_fichiers.py      d'où viennent les fichiers
     barre_laterale.py      le panneau de gauche
     etapes/eN_*.py         une étape par module, chacun exposant `afficher()`
-    .streamlit/config.toml le thème
     static/logo_piaf.png   le logo du laboratoire
+.streamlit/config.toml     le thème (à la racine, à côté d'app.py)
 ```
 
-Lancement : `./lancer_application.sh`, qui se place dans `code/application`
-— c'est **nécessaire**, Streamlit ne lit `.streamlit/config.toml` que depuis
-le dossier courant. Lancé depuis la racine, l'application marche mais perd
-son thème.
+Lancement : depuis la racine, `streamlit run app.py`
+(ou `./lancer_application.sh`). `app.py` étant à la racine, Streamlit y lit
+`.streamlit/config.toml`. C'est aussi l'organisation qu'impose Streamlit
+Community Cloud : `app.py` et `requirements.txt` à la racine du dépôt.
 
 **Le dossier ne s'appelle pas `streamlit/`**, et c'est délibéré : un dossier
 de ce nom à côté du script masquerait le vrai paquet `streamlit` à l'import.

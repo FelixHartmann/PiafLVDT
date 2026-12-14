@@ -8,12 +8,12 @@
 # les mêmes modules métier et ne se gênent pas.
 #
 # L'environnement du projet doit être actif (conda « dendro » ou le venv du
-# guide d'installation). On se place dans le dossier de l'application pour
-# que Streamlit y trouve son thème, dans .streamlit/config.toml.
+# guide d'installation). `app.py` et son thème (.streamlit/config.toml)
+# sont à la racine du projet, c'est donc depuis la racine qu'on le lance.
 
 set -euo pipefail
 
-cd "$(dirname "$0")/code/application"
+cd "$(dirname "$0")"
 
 if ! python -c "import streamlit" 2>/dev/null; then
     echo "Streamlit n'est pas installé dans l'environnement actif." >&2

@@ -5,7 +5,7 @@ Tests de l'application Streamlit.
 
     python tests_application.py
 
-Même esprit que `code/lvdt/tests_outil.py` : du Python ordinaire, une ligne
+Même esprit que `lvdt/tests_outil.py` : du Python ordinaire, une ligne
 par vérification, aucune bibliothèque de test à installer. Les deux suites
 sont séparées parce qu'elles éprouvent deux interfaces ; le métier, lui,
 n'est testé qu'une fois, dans `tests_outil.py`.
@@ -33,7 +33,7 @@ from streamlit.testing.v1 import AppTest
 
 
 DOSSIER = Path(__file__).resolve().parent
-RACINE = DOSSIER.parent.parent
+RACINE = DOSSIER.parent
 
 FICHIER = RACINE / "data" / "dendro_pechers.csv"
 AUTRE = RACINE / "data" / "450_O70_CH_2024_et_2025.xlsx"
@@ -74,7 +74,7 @@ def demarrer():
     Lance l'application, à l'étape 1, rien de chargé.
     """
 
-    at = AppTest.from_file(str(DOSSIER / "app.py"), default_timeout=600)
+    at = AppTest.from_file(str(RACINE / "app.py"), default_timeout=600)
 
     with silence():
         at.run()
@@ -479,7 +479,7 @@ def test_couleurs_stables():
 
     print("\nStabilité des couleurs")
 
-    sys.path.insert(0, str(RACINE / "code" / "lvdt"))
+    sys.path.insert(0, str(RACINE / "lvdt"))
     import plot_plotly
 
     at = charger(inspecter(demarrer()))
@@ -824,7 +824,7 @@ def test_metier_reste_neutre():
 
     for module in ("series.py", "indicateurs.py"):
 
-        source = (RACINE / "code" / "lvdt" / module).read_text(
+        source = (RACINE / "lvdt" / module).read_text(
             encoding="utf-8")
 
         for interdit in ("ipywidgets", "streamlit", "matplotlib", "plotly"):
@@ -844,7 +844,7 @@ def test_catalogues_partages():
 
     print("\nCatalogues partagés par les deux interfaces")
 
-    sys.path.insert(0, str(RACINE / "code" / "lvdt"))
+    sys.path.insert(0, str(RACINE / "lvdt"))
 
     import indicateurs
 

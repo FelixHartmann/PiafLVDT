@@ -8,7 +8,7 @@ qu'est une série.
 
 Lancement, depuis la racine du projet :
 
-    streamlit run code/application/app.py
+    streamlit run app.py
 
 Deux partis pris commandent toute l'organisation.
 
@@ -26,7 +26,22 @@ C'est aussi pourquoi la navigation passe par un sélecteur et non par
 interaction, ce qui ferait redessiner huit étapes pour un clic.
 """
 
-import amorce  # noqa: F401  — met code/lvdt sur le chemin, avant tout le reste
+import sys
+from pathlib import Path
+
+# Point d'entrée : Streamlit (en local comme sur Streamlit Cloud) exécute ce
+# fichier depuis la racine du dépôt, qui est donc le seul dossier sur le
+# chemin d'import. Met `application/` et `lvdt/` sur le chemin avant tout
+# import, pour que les imports par nom nu de la suite passent.
+_RACINE = Path(__file__).resolve().parent
+
+for _dossier in (_RACINE / "application", _RACINE / "lvdt"):
+
+    if str(_dossier) not in sys.path:
+
+        sys.path.insert(0, str(_dossier))
+
+import amorce  # noqa: F401  — fournit RACINE et DOSSIER_APPLICATION
 
 import streamlit as st
 
